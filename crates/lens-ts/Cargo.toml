@@ -9,14 +9,14 @@ workspace = true
 
 [dependencies]
 lens-domain = { path = "../lens-domain", version = "0.11.0" }
-oxc_allocator = "0.156"
-oxc_ast = "0.156"
-oxc_ast_visit = "0.156"
-oxc_parser = "0.156"
+oxc_allocator = "0.160"
+oxc_ast = "0.160"
+oxc_ast_visit = "0.160"
+oxc_parser = "0.160"
 oxc_resolver = "11"
-oxc_semantic = "0.156"
-oxc_span = "0.156"
-oxc_syntax = "0.156"
+oxc_semantic = "0.160"
+oxc_span = "0.160"
+oxc_syntax = "0.160"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tree-sitter = "0.27"
