@@ -5,12 +5,16 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/**"
-      - "mise.base.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - ".github/workflows/lint_gha.yml"
   pull_request:
     paths:
       - ".github/workflows/**"
-      - "mise.base.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - ".github/workflows/lint_gha.yml"
 
 jobs:
@@ -18,7 +22,9 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 15
     env:
-      MISE_ENV: base
+      # Only the tools in `install_args` below are installed; keep `mise run`
+      # from pulling in the rest of the toolchain.
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
     permissions:
       contents: read
     steps:
@@ -27,6 +33,8 @@ jobs:
           persist-credentials: false
 
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          install_args: actionlint aqua:zizmorcore/zizmor aqua:suzuki-shunsuke/ghalint aqua:suzuki-shunsuke/pinact
 
       - name: lint with mise
         run: mise run lint:gha

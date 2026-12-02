@@ -22,7 +22,7 @@
   git,
 }:
 
-# Mirrors the toolchain `mise.*.toml` installs, but from nixpkgs so it works
+# Mirrors the toolchain `mise.toml` installs, but from nixpkgs so it works
 # on NixOS and other hosts where mise's pre-built binaries cannot run.
 # Versions track nixpkgs rather than the mise pins, so CI stays the source of
 # truth for exact versions.

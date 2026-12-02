@@ -8,9 +8,9 @@ on:
       - "**/Cargo.toml"
       - "Cargo.lock"
       - "web/**"
-      - "mise.rust.toml"
-      - "mise.ts.toml"
-      - "mise.base.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - ".github/workflows/**"
   pull_request:
     paths:
@@ -18,9 +18,9 @@ on:
       - "**/Cargo.toml"
       - "Cargo.lock"
       - "web/**"
-      - "mise.rust.toml"
-      - "mise.ts.toml"
-      - "mise.base.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - ".github/workflows/**"
   schedule:
     - cron: "0 6 * * 1"

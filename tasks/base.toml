@@ -1,25 +1,13 @@
-[tools]
-uv = "0.12.19"
-dprint = "0.54.0"
-prek = "0.3.8"
-shfmt = "3.13.1"
-actionlint = "1.7.12"
-"aqua:zizmorcore/zizmor" = "1.23.1"
-shellcheck = "0.11.0"
-"aqua:suzuki-shunsuke/ghalint" = "1.5.5"
-"aqua:suzuki-shunsuke/pinact" = "3.9.0"
+# Repo-wide formatting and lint: dprint, shell, GitHub Actions, pre-commit.
 
-[hooks]
-postinstall = "if [ -z \"${CI:-}\" ]; then prek install -f; fi"
-
-[tasks."fmt:base"]
+["fmt:base"]
 description = "Format with dprint and shfmt"
 run = [
   "dprint fmt",
   "git ls-files -z -- '*.sh' | xargs -0 shfmt -w",
 ]
 
-[tasks."lint:base"]
+["lint:base"]
 description = "Lint with dprint, shfmt, shellcheck"
 run = [
   "dprint check",
@@ -27,7 +15,7 @@ run = [
   "git ls-files -z -- '*.sh' | xargs -0 shellcheck",
 ]
 
-[tasks."lint:gha"]
+["lint:gha"]
 description = "Lint GitHub Actions workflows and policies"
 run = [
   "actionlint",
@@ -38,7 +26,7 @@ run = [
   "pinact run",
 ]
 
-[tasks."lint:precommit"]
+["lint:precommit"]
 description = "Run the prek (pre-commit) hooks over every tracked file"
 run = "prek run --all-files"
 
@@ -46,6 +34,6 @@ run = "prek run --all-files"
 # of `mise run ci` — otherwise a change can pass locally and fail CI on a dprint
 # diff or an unpinned action. The three tasks below mirror that pair of workflows
 # step for step.
-[tasks."ci:base"]
+["ci:base"]
 description = "Run the base repo and GitHub Actions lint tasks"
 depends = ["lint:precommit", "lint:base", "lint:gha"]
