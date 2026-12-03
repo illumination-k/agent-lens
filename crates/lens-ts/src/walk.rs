@@ -574,7 +574,9 @@ pub(crate) fn method_key_name(key: &PropertyKey) -> Option<String> {
     match key {
         PropertyKey::StaticIdentifier(id) => Some(id.name.to_string()),
         PropertyKey::PrivateIdentifier(id) => Some(format!("#{}", id.name)),
-        PropertyKey::StringLiteral(s) => Some(string_literal_text(s).into_owned()),
+        PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => {
+            Some(string_literal_text(s).into_owned())
+        }
         _ => None,
     }
 }
