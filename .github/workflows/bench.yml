@@ -9,7 +9,9 @@ on:
       - "**/*.rs"
       - "**/Cargo.toml"
       - "Cargo.lock"
-      - "mise.rust.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - "scripts/bench-compare.sh"
       - ".github/workflows/bench.yml"
   workflow_dispatch:
@@ -21,8 +23,6 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-    env:
-      MISE_ENV: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

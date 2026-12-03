@@ -1,0 +1,94 @@
+# Rust workspace: format, lint, test, benchmarks, mutation testing, release.
+
+["fmt:rust"]
+description = "Format Rust code with cargo fmt"
+run = "cargo fmt --all"
+
+["lint:rust"]
+description = "Lint Rust with clippy, fmt check, cargo-deny, cargo-audit"
+run = [
+  "cargo clippy --all-targets --all-features -- -D warnings",
+  "cargo fmt --all --check",
+  "cargo deny check",
+  "cargo audit",
+]
+
+["test:rust"]
+description = "Run Rust tests with cargo-nextest"
+run = "cargo nextest run --locked --all-features"
+
+["test:rust:doc"]
+description = "Run Rust doctests (cargo-nextest does not run them)"
+run = "cargo test --doc --locked --all-features --workspace"
+
+["ci:rust"]
+description = "Run Rust lint and test tasks"
+depends = [
+  "lint:rust",
+  "test:rust",
+  "test:rust:doc",
+  "test:callgraph-accuracy",
+  "test:similarity-accuracy",
+  "test:bench-external",
+]
+
+["bench:rust"]
+description = "Run the Criterion benchmarks; save or compare a named baseline"
+usage = '''
+flag "--save-baseline <name>" help="Store this run under a Criterion baseline name (convention: 'base' before a change, 'change' after)"
+flag "--baseline <name>" help="Compare this run against a previously saved Criterion baseline"
+'''
+run = '''
+set -eu
+set --
+if [ -n "${usage_save_baseline:-}" ]; then
+  set -- "$@" --save-baseline "$usage_save_baseline"
+fi
+if [ -n "${usage_baseline:-}" ]; then
+  set -- "$@" --baseline "$usage_baseline"
+fi
+cargo bench --workspace --all-features --bench '*' -- "$@"
+'''
+
+# Regression gate over the Criterion benchmarks: `ref` and the working tree run
+# back to back and the task fails when a benchmark slowed down past
+# `--threshold` (see `scripts/bench-compare.sh`). Not a `bench:*` task, since
+# `mise run bench` would then pull it in; `bench-compare.yml` runs it on PRs.
+[bench-compare]
+description = "Benchmark a git ref against the working tree and fail on a regression"
+usage = '''
+arg "[ref]" help="Git ref to compare the working tree against" default="main"
+flag "--threshold <percent>" help="Slowdown in percent (lower 95% CI bound of the mean change) that fails the task" default="20"
+'''
+run = 'scripts/bench-compare.sh "${usage_ref:-main}" "${usage_threshold:-20}"'
+
+# Not a `mutants:*` glob: that would also pull in the diff-scoped run, which is
+# the task you want on its own during normal development.
+[mutants]
+description = "Run the full-workspace mutation test (slow; not part of ci)"
+depends = "mutants:rust"
+
+["mutants:rust"]
+description = "Run cargo-mutants across the whole workspace (very slow; not part of ci)"
+usage = '''
+flag "-j --jobs <jobs>" help="Number of cargo-mutants jobs to run in parallel" default="2"
+'''
+run = 'scripts/mutants.sh "${usage_jobs:-2}"'
+
+["mutants:rust:diff"]
+description = "Run cargo-mutants only on Rust lines changed vs a base git ref (default: main)"
+usage = '''
+arg "[base]" help="Base git ref or revspec for git diff" default="main"
+flag "-j --jobs <jobs>" help="Number of cargo-mutants jobs to run in parallel" default="2"
+'''
+run = 'scripts/mutants.sh "${usage_jobs:-2}" "${usage_base:-main}"'
+
+# Not `mutants:rust:*`: a whole package's mutation run plus one coverage run
+# per test, far slower than the diff-scoped run.
+["mutants:minimize"]
+description = "Report a package's redundant tests with mutrim (cargo-mutants kills + per-test coverage; slow, needs mutrim on PATH)"
+usage = '''
+arg "<package>" help="Workspace package whose tests to minimize, e.g. lens-golang"
+flag "-j --jobs <jobs>" help="Number of cargo-mutants jobs to run in parallel" default="2"
+'''
+run = 'scripts/mutants-minimize.sh "$usage_package" "${usage_jobs:-2}"'
