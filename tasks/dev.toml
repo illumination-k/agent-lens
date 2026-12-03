@@ -1,0 +1,29 @@
+# Maintainer workflows: dogfooding and releases.
+
+# Dogfooding: run the freshly built binary over this repository's own
+# sources, driving the profiles in `agent-lens.toml`.
+#
+# Deliberately not a `test:*` / `ci:*` task. It builds in release mode and
+# walks the whole workspace, which is too slow for the inner loop, and its
+# value is a report a human or an agent reads — there is no assertion to
+# gate a merge on. What it *does* catch, and no unit test can, is an
+# analyzer that still returns `Ok` while saying something absurd about
+# code the maintainers know by heart.
+[selftest]
+description = "Run agent-lens over its own sources (all agent-lens.toml profiles)"
+usage = '''
+arg "[profile]" help="Run only this profile instead of every one" default=""
+flag "--format <format>" help="Report format: md (default) or json" default="md"
+flag "--out <dir>" help="Write one report per profile here instead of stdout"
+'''
+run = 'scripts/selftest.sh "${usage_profile:-}" "${usage_format:-md}" "${usage_out:-}"'
+
+# Bump PR -> checks -> squash merge -> `v<version>` tag, which `release-tag.yml`
+# builds. Rerunning resumes from whichever step stopped (see `scripts/release.sh`).
+[release]
+description = "Bump the workspace version in a PR, merge it when checks pass, and push the tag"
+usage = '''
+arg "<version>" help="Version to release, X.Y.Z"
+arg "[notes]" help="File with the commit and PR body; defaults to commit subjects since the last tag"
+'''
+run = 'scripts/release.sh "$usage_version" ${usage_notes:+"$usage_notes"}'

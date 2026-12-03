@@ -1,0 +1,86 @@
+# Measurement harnesses under scripts/: call-graph accuracy, similarity
+# accuracy and the external speed benchmark.
+#
+# The `test:*` tasks are the harnesses' own unit tests and run in `ci:rust`.
+# The bare-named tasks produce reports to read, not pass/fail gates, and most
+# need the network, so they stay out of `ci`, `test` and `bench`.
+
+["test:callgraph-accuracy"]
+description = "Unit-test the call-graph accuracy scorer and the Python and Rust oracles (scripts/callgraph-accuracy)"
+# The pyright oracle tests run pyright's language server via uv (they skip
+# without it). `ruff check` (default rules) is the harness's only Python lint
+# gate; the Go oracle's gofmt / vet / tests and the TypeScript oracle's
+# `npm test` run by hand (see their READMEs). The Rust oracle's end-to-end
+# test skips unless the rust-analyzer component is installed.
+run = [
+  "uvx ruff@0.14.0 check scripts/callgraph-accuracy",
+  "uv run --no-project --python 3.12 --with pyright==1.1.408 python -m unittest discover -s scripts/callgraph-accuracy",
+]
+
+["test:similarity-accuracy"]
+description = "Unit-test the similarity accuracy harness (scripts/similarity-accuracy)"
+run = [
+  "uvx ruff@0.14.0 check scripts/similarity-accuracy",
+  "uv run --no-project --python 3.12 python -m unittest discover -s scripts/similarity-accuracy",
+]
+
+["test:bench-external"]
+description = "Unit-test the external benchmark harness (scripts/bench-external)"
+run = [
+  "uvx ruff@0.14.0 check scripts/bench-external",
+  "uv run --no-project --python 3.12 python -m unittest discover -s scripts/bench-external",
+]
+
+# Call-graph accuracy benchmark (issue #579, docs/callgraph-accuracy.md):
+# precision/recall of `analyze graph` per ResolutionMethod against a Go
+# go/callgraph/vta oracle, a Python pyright oracle, a rust-analyzer oracle and
+# a TypeScript type-checker oracle on the pinned projects in
+# scripts/callgraph-accuracy/targets.toml. Clones third-party repositories and
+# runs language servers over them (minutes, network required).
+[callgraph-accuracy]
+description = "Measure call-graph precision/recall against Go (VTA), Python (pyright), Rust (rust-analyzer) and TypeScript (tsc) oracles"
+usage = '''
+arg "[target]..." help="Targets from scripts/callgraph-accuracy/targets.toml (default: all)" var=#true
+'''
+# go only for the VTA oracle; rust-analyzer is the toolchain's rustup component.
+tools = { go = "1.26.8" }
+run = '''
+set -eu
+rustup component add rust-analyzer
+cargo build --release --locked -p agent-lens
+python3 scripts/callgraph-accuracy/run.py ${usage_target:-}
+'''
+
+# Similarity accuracy benchmark (docs/similarity-accuracy.md): ROC-AUC and
+# recall / false-positive rate per threshold of `analyze similarity`, per
+# `--method` and clone type, over labelled pairs. `synthetic` (the default)
+# is the committed corpus in scripts/similarity-accuracy/corpus/ and runs
+# offline in seconds; `gptclonebench` fetches a third-party dataset and is a
+# reference only.
+[similarity-accuracy]
+description = "Measure similarity ROC-AUC and recall/FPR per method and clone type on labelled clone pairs"
+usage = '''
+arg "[suite]..." help="synthetic (default, offline) and/or gptclonebench (network)" var=#true
+flag "--methods <methods>" help="Comma-separated --method values to score" default="tsed,token,lcs,pdg"
+'''
+run = '''
+set -eu
+cargo build --release --locked -p agent-lens
+python3 scripts/similarity-accuracy/run.py --methods "${usage_methods:-tsed,token,lcs,pdg}" ${usage_suite:-}
+'''
+
+# Speed of `analyze complexity` against other cognitive-complexity tools
+# (docs/bench-external.md): ESLint + eslint-plugin-sonarjs for TypeScript,
+# gocognit for Go, complexipy for Python, each on two pinned corpora, timed
+# with hyperfine. Downloads npm, Go and PyPI packages (network, minutes).
+[bench-external]
+description = "Time analyze complexity against ESLint+sonarjs (TS), gocognit (Go) and complexipy (Python)"
+usage = '''
+arg "[language]..." help="ts, go and/or python (default: all)" var=#true
+'''
+tools = { go = "1.26.8" }
+run = '''
+set -eu
+cargo build --release --locked -p agent-lens
+python3 scripts/bench-external/run.py ${usage_language:-}
+'''

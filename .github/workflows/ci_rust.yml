@@ -9,8 +9,9 @@ on:
       - "Cargo.lock"
       - "rustfmt.toml"
       - "deny.toml"
-      - "mise.rust.toml"
-      - "mise.base.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - ".github/workflows/ci_rust.yml"
       - "scripts/callgraph-accuracy/**"
       - "scripts/similarity-accuracy/**"
@@ -21,8 +22,9 @@ on:
       - "Cargo.lock"
       - "rustfmt.toml"
       - "deny.toml"
-      - "mise.rust.toml"
-      - "mise.base.toml"
+      - "mise.toml"
+      - "mise.lock"
+      - "tasks/**"
       - ".github/workflows/ci_rust.yml"
       - "scripts/callgraph-accuracy/**"
       - "scripts/similarity-accuracy/**"
@@ -34,8 +36,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    env:
-      MISE_ENV: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +43,7 @@ jobs:
 
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
 
-      # No explicit `rustup component add` step: mise.rust.toml pins an exact
+      # No explicit `rustup component add` step: mise.toml pins an exact
       # toolchain and declares `components = "rustfmt,clippy,llvm-tools-preview"`,
       # which mise installs with the toolchain. The workaround this replaces was
       # written for `version = "latest"`, which the manifest no longer uses.
