@@ -937,7 +937,7 @@ impl<'a> Visit<'a> for DynamicImportCollector<'_, '_> {
                         if let (Some(key), Some(local)) = (
                             property.key.static_name(),
                             property.value.get_binding_identifier(),
-                        ) && !property.computed
+                        ) && !property.key.is_computed()
                         {
                             bind(local, ImportedName::Named, Some(key.display().to_string()));
                         }
