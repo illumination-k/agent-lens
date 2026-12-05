@@ -11,24 +11,35 @@
 //! ethos. The summary also rolls the figures up per file and per directory
 //! (see [`rollup`]), so complexity split across many small functions still
 //! shows where it concentrates.
+//!
+//! `--rollup` swaps the per-function report for the per-directory one in
+//! [`directory`], and `--base <REV>` turns that into a before → after
+//! delta against a git revision ([`base_tree`]).
 
+mod base_tree;
+mod directory;
 mod rollup;
+#[cfg(test)]
+mod rollup_tests;
 
 use std::fmt::Write as _;
 
 use lens_domain::FunctionComplexity;
 use serde::Serialize;
 
+pub use self::base_tree::parse_base_rev;
+use self::directory::{DeltaReport, RollupReport, Snapshot};
 use self::rollup::{FileReport, Rollup};
 use super::FunctionSelection;
 use super::format::render_overflow_in;
 use super::options::analyzer_options;
 use super::runner::{
-    FilterConfig, PerFileReport, PerFileShape, delegate_filter_builders, per_file_records,
-    render_report_jsonl,
+    FilterConfig, PerFileReport, PerFileScan, PerFileShape, delegate_filter_builders,
+    per_file_records, render_report_jsonl,
 };
 use super::{
-    AnalyzeRoots, AnalyzerError, OutputFormat, SourceFile, format_optional_f64, read_source,
+    AnalyzeRoots, AnalyzerError, OutputFormat, SimilarityAnalyzer, SourceFile, format_optional_f64,
+    read_source,
 };
 
 analyzer_options! {
@@ -39,6 +50,26 @@ analyzer_options! {
         /// ranking. JSON output always carries the full list.
         #[arg(long)]
         pub min_score: Option<u32>,
+        /// Report one row per directory instead of per function:
+        /// cognitive sum, cyclomatic sum, function count, LOC sum, the
+        /// function with the highest cognitive complexity, and the
+        /// clone cluster / member counts `analyze similarity` finds
+        /// with its defaults. A row covers the files directly inside
+        /// the directory. Not combinable with `--diff-only`,
+        /// `--diff-range`, or `--min-score`.
+        #[arg(long)]
+        pub rollup: bool,
+        /// Compare the rollup against the same paths at this git
+        /// revision (`HEAD`, `main`, `HEAD~3`): every metric as
+        /// before, after and delta, per directory and in total, plus
+        /// which metrics went down and which went up. The after side is
+        /// the working tree. Implies `--rollup`.
+        #[arg(long, value_name = "REV", value_parser = parse_base_rev)]
+        pub base: Option<String>,
+        /// Leave the clone counts out of the rollup, skipping the
+        /// similarity pass that produces them.
+        #[arg(long)]
+        pub no_clones: bool,
     }
 }
 
@@ -51,6 +82,9 @@ pub struct ComplexityAnalyzer {
     selection: FunctionSelection,
     top: Option<usize>,
     min_score: Option<u32>,
+    rollup: bool,
+    base: Option<String>,
+    no_clones: bool,
 }
 
 impl ComplexityAnalyzer {
@@ -73,6 +107,25 @@ impl ComplexityAnalyzer {
         self
     }
 
+    /// Report the per-directory rollup instead of per-function rows.
+    pub fn with_rollup(mut self, rollup: bool) -> Self {
+        self.rollup = rollup;
+        self
+    }
+
+    /// Report the rollup as a delta against this git revision. Implies
+    /// the rollup report.
+    pub fn with_base(mut self, base: Option<String>) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// Leave the clone counts out of the rollup.
+    pub fn with_no_clones(mut self, no_clones: bool) -> Self {
+        self.no_clones = no_clones;
+        self
+    }
+
     delegate_filter_builders!(filter);
 
     /// Keep or drop language-level test functions inside non-test
@@ -92,6 +145,9 @@ impl ComplexityAnalyzer {
         self.with_top(opts.top)
             .with_min_score(opts.min_score)
             .with_diff_scope(diff)
+            .with_rollup(opts.rollup)
+            .with_base(opts.base)
+            .with_no_clones(opts.no_clones)
     }
 
     /// Walk `roots`, analyze them, and produce a report in `format`.
@@ -102,19 +158,15 @@ impl ComplexityAnalyzer {
         format: OutputFormat,
     ) -> Result<String, AnalyzerError> {
         let roots = roots.into();
-        // `--only-tests` also keeps test functions inside non-test files,
-        // so the walk cannot drop those files up front: a unit is kept
-        // when its file or the function itself is a test — the rule
-        // similarity applies.
-        let filter = if self.selection == FunctionSelection::OnlyTests {
-            self.filter.clone().with_only_tests(false)
-        } else {
-            self.filter.clone()
-        };
-        let tests = filter.path_filter().compile(roots.base())?;
-        let scan = filter.collect_per_file(&roots, |sf| {
-            self.analyze_file(sf, tests.is_test_path(&sf.path))
-        })?;
+        if self.rollup || self.base.is_some() {
+            return self.analyze_rollup(&roots, format);
+        }
+        if self.no_clones {
+            return Err(AnalyzerError::ComplexityRollupOnly {
+                flag: "--no-clones",
+            });
+        }
+        let scan = self.scan(&roots)?;
         let report = build_report(&roots, scan.scanned_file_count, &scan.reports);
         render_report_jsonl(
             &report,
@@ -125,6 +177,112 @@ impl ComplexityAnalyzer {
                 &per_file_records::<ComplexityShape>("function"),
             )),
         )
+    }
+
+    /// Every file under `roots` with the functions the filters keep.
+    fn scan(&self, roots: &AnalyzeRoots) -> Result<PerFileScan<FileReport>, AnalyzerError> {
+        // `--only-tests` also keeps test functions inside non-test files,
+        // so the walk cannot drop those files up front: a unit is kept
+        // when its file or the function itself is a test — the rule
+        // similarity applies.
+        let filter = if self.selection == FunctionSelection::OnlyTests {
+            self.filter.clone().with_only_tests(false)
+        } else {
+            self.filter.clone()
+        };
+        let tests = filter.path_filter().compile(roots.base())?;
+        filter.collect_per_file(roots, |sf| {
+            self.analyze_file(sf, tests.is_test_path(&sf.path))
+        })
+    }
+
+    /// The `--rollup` report: one row per directory, or with `--base`
+    /// each row's change since that revision.
+    fn analyze_rollup(
+        &self,
+        roots: &AnalyzeRoots,
+        format: OutputFormat,
+    ) -> Result<String, AnalyzerError> {
+        // A rollup is a whole-tree figure. Gating it to changed lines
+        // or to a score floor would sum an arbitrary subset under the
+        // same name, so those are refused rather than half-applied.
+        let refused = [
+            (
+                self.filter.diff_scope().is_enabled(),
+                "--diff-only / --diff-range",
+            ),
+            (self.min_score.is_some(), "--min-score"),
+        ];
+        if let Some((_, flag)) = refused.into_iter().find(|(set, _)| *set) {
+            return Err(AnalyzerError::ComplexityRollupOption { flag });
+        }
+        let top = self.top.unwrap_or(directory::DEFAULT_TOP);
+        let jsonl = Some(("complexity", &directory::records as _));
+        let after = self.snapshot(roots, None)?;
+        let Some(base) = &self.base else {
+            let report = RollupReport::new(roots.display(), after);
+            return render_report_jsonl(&report, format, || report.render_markdown(top), jsonl);
+        };
+        let tree = base_tree::materialize(roots, base)?;
+        // A single file root is displayed as the caller spelled it, and
+        // the materialized copy is spelled differently: name the before
+        // side after the working-tree file so the two land in one row.
+        let rename = roots
+            .single()
+            .filter(|root| !root.is_dir())
+            .map(|root| roots.display_path(root));
+        let before = self.snapshot(tree.roots(), rename.as_deref())?;
+        let report = DeltaReport::new(roots.display(), base.clone(), &before, &after);
+        render_report_jsonl(&report, format, || report.render_markdown(top), jsonl)
+    }
+
+    /// Roll one side up. `rename` replaces every file's display path —
+    /// see the single-file case in [`Self::analyze_rollup`].
+    fn snapshot(
+        &self,
+        roots: &AnalyzeRoots,
+        rename: Option<&str>,
+    ) -> Result<Snapshot, AnalyzerError> {
+        let mut scan = self.scan(roots)?;
+        let mut clusters = self.clone_clusters(roots)?;
+        if let Some(name) = rename {
+            let files = scan.reports.iter_mut().map(|report| &mut report.file);
+            let members = clusters.iter_mut().flatten().flatten();
+            for file in files.chain(members) {
+                name.clone_into(file);
+            }
+        }
+        Ok(Snapshot::build(
+            &scan.reports,
+            clusters.as_deref(),
+            scan.scanned_file_count,
+        ))
+    }
+
+    /// Member files of each clone cluster `analyze similarity` reports
+    /// under the same path and test filters, or `None` when the counts
+    /// are off or the corpus is past similarity's candidate limit — the
+    /// rollup's other columns do not depend on it.
+    fn clone_clusters(
+        &self,
+        roots: &AnalyzeRoots,
+    ) -> Result<Option<Vec<Vec<String>>>, AnalyzerError> {
+        if self.no_clones {
+            return Ok(None);
+        }
+        let similarity = SimilarityAnalyzer::new()
+            .with_only_tests(self.filter.only_tests())
+            .with_exclude_tests(self.filter.exclude_tests())
+            .with_exclude_patterns(self.filter.exclude().to_vec())
+            .with_function_selection(self.selection);
+        match similarity.cluster_member_files(roots) {
+            Ok(clusters) => Ok(Some(clusters)),
+            Err(err @ AnalyzerError::SimilarityScopeTooBroad { .. }) => {
+                tracing::warn!(error = %err, "complexity rollup: clone counts left out");
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Analyze a single file. Returns `None` when the file has no

@@ -50,6 +50,15 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// summary across the whole corpus. The summary also carries
     /// cognitive / cyclomatic sums per file and per directory: unlike the
     /// maxima, they do not drop when a function is split into helpers.
+    ///
+    /// `--rollup` reports one row per directory instead — cognitive
+    /// sum, cyclomatic sum, function count, LOC sum, the worst function,
+    /// and clone cluster / member counts side by side — and
+    /// `--base <REV>` prints each of those as before → after against a
+    /// git revision, naming the metrics that went down and the ones
+    /// that went up. Splitting a function lowers the cognitive sum
+    /// while the cyclomatic sum, function count and LOC rise; read
+    /// together they separate extraction from simplification.
     /// The parser is chosen from each file extension (Rust,
     /// TypeScript/JavaScript, Python, Go, or Quint — Quint through the
     /// `quint` CLI, which must be on `PATH`).

@@ -746,6 +746,29 @@ impl SimilarityAnalyzer {
         }
     }
 
+    /// The display path of every member of every clone cluster under
+    /// `roots`, one list per cluster — the clusters a plain
+    /// `analyze similarity` run with this configuration reports, reduced
+    /// to what a consumer counting clones per directory needs.
+    pub(crate) fn cluster_member_files(
+        &self,
+        roots: &AnalyzeRoots,
+    ) -> Result<Vec<Vec<String>>, AnalyzerError> {
+        self.validate_score_cuts()?;
+        let corpus = collect_corpus(
+            roots,
+            &self.filter.path_filter(),
+            self.selection,
+            self.target,
+            self.resolved_min_lines(),
+        )?;
+        Ok(self
+            .find_clusters(&corpus)?
+            .iter()
+            .map(|cluster| cluster.member_files().map(str::to_owned).collect())
+            .collect())
+    }
+
     /// Run the corpus → candidate → score pipeline and stop there,
     /// handing back the units and every pair that cleared the
     /// threshold.

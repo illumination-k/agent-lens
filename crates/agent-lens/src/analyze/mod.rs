@@ -281,6 +281,12 @@ pub enum AnalyzerError {
         "--paired-by is incompatible with --target blocks: a statement window has no name to key siblings on; drop --paired-by to cluster blocks by similarity"
     )]
     BlockTargetPairedBy,
+    #[error("{flag} does not apply to complexity --rollup: a rollup sums the whole analyzed tree")]
+    ComplexityRollupOption { flag: &'static str },
+    #[error("{flag} only applies to complexity --rollup (or --base)")]
+    ComplexityRollupOnly { flag: &'static str },
+    #[error("cannot read base revision `{rev}`: {message}")]
+    RollupBase { rev: String, message: String },
     #[error("{flag} does not apply to similarity --target {target}")]
     SimilarityTargetOption {
         flag: &'static str,

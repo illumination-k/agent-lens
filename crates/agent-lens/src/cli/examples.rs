@@ -130,6 +130,8 @@ Examples:
     agent-lens analyze complexity src/cli.rs --min-score 15 --format md
     agent-lens analyze complexity . --diff-only --format md
     agent-lens analyze complexity . --diff-range HEAD~1..HEAD --format md
+    agent-lens analyze complexity crates/ --rollup --exclude-tests --format md
+    agent-lens analyze complexity crates/ --base main --exclude-tests --format md
 ";
 
 pub const COUPLING: &str = "\

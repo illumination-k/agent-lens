@@ -747,6 +747,35 @@ mod tests {
     }
 
     #[test]
+    fn parses_analyze_complexity_rollup_flags() {
+        let cli = Cli::try_parse_from([
+            "agent-lens",
+            "analyze",
+            "complexity",
+            "crates",
+            "--rollup",
+            "--base",
+            "HEAD~3",
+            "--no-clones",
+        ])
+        .expect("clean parse");
+        let Command::Analyze(AnalyzeCommand::Complexity(args)) = cli.command else {
+            panic!("expected analyze complexity");
+        };
+        assert!(args.opts.rollup);
+        assert_eq!(args.opts.base.as_deref(), Some("HEAD~3"));
+        assert!(args.opts.no_clones);
+    }
+
+    #[rstest]
+    #[case::option_shaped("--base=--output=/tmp/pwned")]
+    #[case::blank("--base= ")]
+    fn complexity_base_rejects_non_revisions(#[case] flag: &str) {
+        Cli::try_parse_from(["agent-lens", "analyze", "complexity", ".", flag])
+            .expect_err("an option-shaped or blank revision must not parse");
+    }
+
+    #[test]
     fn parses_analyze_cohesion_with_top_and_min_score() {
         let cli = Cli::try_parse_from([
             "agent-lens",

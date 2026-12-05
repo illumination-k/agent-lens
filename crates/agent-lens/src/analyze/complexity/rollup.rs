@@ -91,7 +91,7 @@ fn rank(rows: &mut [Rollup]) {
     });
 }
 
-fn directory_of(file: &str) -> String {
+pub(super) fn directory_of(file: &str) -> String {
     match Path::new(file).parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_string_lossy().into_owned(),
         _ => ".".to_owned(),
@@ -113,7 +113,9 @@ fn file_rollup(path: &str, functions: &[FunctionComplexity]) -> Rollup {
 /// when some `::`-prefix of its name names another unit whose line span
 /// covers it — the shape adapters give a function reported both on its
 /// own and as part of its parent.
-fn outermost(functions: &[FunctionComplexity]) -> impl Iterator<Item = &FunctionComplexity> {
+pub(super) fn outermost(
+    functions: &[FunctionComplexity],
+) -> impl Iterator<Item = &FunctionComplexity> {
     let mut spans: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     for f in functions {
         spans
