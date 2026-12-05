@@ -347,8 +347,22 @@ mod tests {
     );
     assert_options_reach_the_analyzer!(
         complexity_options_reach_the_analyzer: ComplexityAnalyzer,
-        ComplexityOptions { top: Some(3), diff_only: true, diff_range: None, min_score: Some(4) },
-        |a| a.with_top(Some(3)).with_min_score(Some(4)).with_diff_only(true)
+        ComplexityOptions {
+            top: Some(3),
+            diff_only: true,
+            diff_range: None,
+            min_score: Some(4),
+            rollup: true,
+            base: Some("HEAD~1".to_owned()),
+            no_clones: true,
+        },
+        |a| a
+            .with_top(Some(3))
+            .with_min_score(Some(4))
+            .with_diff_only(true)
+            .with_rollup(true)
+            .with_base(Some("HEAD~1".to_owned()))
+            .with_no_clones(true)
     );
     assert_options_reach_the_analyzer!(
         delegation_options_reach_the_analyzer: DelegationAnalyzer,

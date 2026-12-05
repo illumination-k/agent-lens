@@ -132,6 +132,11 @@ impl<'a> ClusterView<'a> {
         }
     }
 
+    /// The display path of each member, in member order.
+    pub(super) fn member_files(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.units.iter().map(|unit| unit.file)
+    }
+
     /// Corpus index of the occurrence the report quotes. Must agree
     /// with [`Self::quoted_unit`] — the markdown prints that unit's
     /// location above the snippet, so reading the text from a different

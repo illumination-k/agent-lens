@@ -100,12 +100,23 @@ impl DiffScope {
 /// else is git's to judge: this refuses the shapes that change what the
 /// command *is*, not the ones that merely fail to resolve.
 pub fn validate_diff_range(range: &str) -> Result<(), String> {
-    if range.trim().is_empty() {
-        return Err("must name a git revision range, e.g. `HEAD~1..HEAD`".to_owned());
+    validate_git_revision_arg(range, "revision range", "HEAD~1..HEAD")
+}
+
+/// The check behind [`validate_diff_range`], for any flag whose value
+/// reaches git as a revision-like argument: `noun` names what the value
+/// should be and `example` shows one.
+pub(crate) fn validate_git_revision_arg(
+    value: &str,
+    noun: &str,
+    example: &str,
+) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("must name a git {noun}, e.g. `{example}`"));
     }
-    if range.starts_with('-') {
+    if value.starts_with('-') {
         return Err(format!(
-            "`{range}` starts with `-`, which git reads as an option rather than a revision range",
+            "`{value}` starts with `-`, which git reads as an option rather than a {noun}",
         ));
     }
     Ok(())
