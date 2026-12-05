@@ -115,10 +115,16 @@ impl Metrics {
 
 /// One metric as the delta report names and reads it.
 struct MetricDef {
-    key: &'static str,
-    /// The markdown spelling, matching the per-function report's.
-    short: &'static str,
+    name: MetricName,
     read: fn(&Metrics) -> Option<u64>,
+}
+
+/// What a metric is called: its JSON key, and the markdown spelling
+/// matching the per-function report's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MetricName {
+    key: &'static str,
+    short: &'static str,
 }
 
 fn count(n: usize) -> u64 {
@@ -128,38 +134,52 @@ fn count(n: usize) -> u64 {
 /// Every compared metric, in report order.
 const METRICS: &[MetricDef] = &[
     MetricDef {
-        key: "cognitive_sum",
-        short: "cog_sum",
+        name: MetricName {
+            key: "cognitive_sum",
+            short: "cog_sum",
+        },
         read: |m| Some(u64::from(m.cognitive_sum)),
     },
     MetricDef {
-        key: "cyclomatic_sum",
-        short: "cc_sum",
+        name: MetricName {
+            key: "cyclomatic_sum",
+            short: "cc_sum",
+        },
         read: |m| Some(u64::from(m.cyclomatic_sum)),
     },
     MetricDef {
-        key: "function_count",
-        short: "functions",
+        name: MetricName {
+            key: "function_count",
+            short: "functions",
+        },
         read: |m| Some(count(m.function_count)),
     },
     MetricDef {
-        key: "loc_sum",
-        short: "loc",
+        name: MetricName {
+            key: "loc_sum",
+            short: "loc",
+        },
         read: |m| Some(count(m.loc_sum)),
     },
     MetricDef {
-        key: "cognitive_max",
-        short: "cog_max",
+        name: MetricName {
+            key: "cognitive_max",
+            short: "cog_max",
+        },
         read: |m| Some(u64::from(m.cognitive_max)),
     },
     MetricDef {
-        key: "clone_clusters",
-        short: "clone_clusters",
+        name: MetricName {
+            key: "clone_clusters",
+            short: "clone_clusters",
+        },
         read: |m| m.clone_clusters.map(count),
     },
     MetricDef {
-        key: "clone_members",
-        short: "clone_members",
+        name: MetricName {
+            key: "clone_members",
+            short: "clone_members",
+        },
         read: |m| m.clone_members.map(count),
     },
 ];
@@ -365,23 +385,9 @@ impl Status {
 /// at the expense of another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MetricsDelta {
-    changes: Vec<(&'static MetricDef, Change)>,
+    changes: Vec<(MetricName, Change)>,
     max_function_before: Option<FunctionRef>,
     max_function_after: Option<FunctionRef>,
-}
-
-impl PartialEq for MetricDef {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-}
-
-impl Eq for MetricDef {}
-
-impl std::fmt::Debug for MetricDef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.key)
-    }
 }
 
 impl MetricsDelta {
@@ -392,7 +398,7 @@ impl MetricsDelta {
             .iter()
             .filter_map(|def| {
                 let change = Change::new((def.read)(before)?, (def.read)(after)?);
-                Some((def, change))
+                Some((def.name, change))
             })
             .collect();
         Self {
@@ -409,7 +415,7 @@ impl MetricsDelta {
             .map(|(_, change)| *change)
     }
 
-    fn moved(&self, sign: i64) -> Vec<&'static MetricDef> {
+    fn moved(&self, sign: i64) -> Vec<MetricName> {
         self.changes
             .iter()
             .filter(|(_, change)| change.delta.signum() == sign)
@@ -431,7 +437,7 @@ impl MetricsDelta {
 
 impl Serialize for MetricsDelta {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let keys = |defs: Vec<&'static MetricDef>| -> Vec<&'static str> {
+        let keys = |defs: Vec<MetricName>| -> Vec<&'static str> {
             defs.into_iter().map(|def| def.key).collect()
         };
         let mut map = serializer.serialize_map(None)?;
@@ -592,7 +598,7 @@ fn change_text(change: &Change, arrow: &str) -> String {
 
 /// `down: a, b; up: c` — which metrics fell and which rose, as names.
 fn moved_text(delta: &MetricsDelta) -> String {
-    let names = |defs: Vec<&'static MetricDef>| {
+    let names = |defs: Vec<MetricName>| {
         if defs.is_empty() {
             "-".to_owned()
         } else {
@@ -728,6 +734,26 @@ mod tests {
         assert_eq!(total.cognitive_max, 9);
     }
 
+    /// The tie-break is by file and line, not by the order files
+    /// arrive in — a walk order change must not rename the maximum.
+    #[rstest]
+    #[case::later_file_offered_first(&["b.rs", "a.rs"])]
+    #[case::earlier_file_offered_first(&["a.rs", "b.rs"])]
+    fn a_tied_maximum_names_the_earliest_function_whatever_the_order(#[case] order: &[&str]) {
+        let files: Vec<FileReport> = order
+            .iter()
+            .map(|path| {
+                file(
+                    path,
+                    vec![unit("low", 1, 2, 3, 1), unit("tied", 9, 2, 5, 1)],
+                )
+            })
+            .collect();
+        let snapshot = Snapshot::build(&files, None, 2);
+        let max = snapshot.total.cognitive_max_function.as_ref().unwrap();
+        assert_eq!((max.file.as_str(), max.start_line), ("a.rs", 9));
+    }
+
     #[test]
     fn a_zero_scoring_function_is_still_named_as_the_maximum() {
         let snapshot = Snapshot::build(&[file("a.rs", vec![unit("flat", 4, 1, 0, 1)])], None, 1);
@@ -789,6 +815,16 @@ mod tests {
              - src/deep: cog_sum=1, cc_sum=1, functions=1, loc=4, cog_max=1 (src/deep/c.rs:`c1` L3), clone_clusters=0, clone_members=0\n\
              +1 more directory(ies) not shown (JSON carries every row).\n"
         );
+    }
+
+    #[rstest]
+    #[case::fewer_than_rows(2, true)]
+    #[case::exactly_the_rows(3, false)]
+    #[case::more_than_rows(4, false)]
+    fn overflow_note_appears_only_when_rows_were_cut(#[case] top: usize, #[case] cut: bool) {
+        let report = RollupReport::new("proj".to_owned(), Snapshot::build(&sample(), None, 4));
+        let md = report.render_markdown(top);
+        assert_eq!(md.contains("not shown"), cut, "{md}");
     }
 
     #[test]
