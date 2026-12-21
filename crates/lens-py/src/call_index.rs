@@ -31,8 +31,8 @@ use ruff_python_ast::{
 use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
 
-use crate::module_path::{dotted_to_module_path, resolve_from_base, top_segment};
-use crate::parser::{PythonParseError, function_body_tree};
+use crate::module_path::{dotted_to_module_path, local_name, resolve_from_base, top_segment};
+use crate::parser::{PythonParseError, docstring_text, function_body_tree};
 use crate::semantic::{ModuleBindings, Referent, bind_module};
 use crate::walk::{FnSite, walk_module_fns};
 
@@ -138,7 +138,7 @@ fn function_shape(site: &FnSite<'_>, module: &str, lines: &LineIndex) -> Functio
             func,
             site.owner.is_some(),
         ))),
-        doc: crate::parser::docstring_text(func),
+        doc: docstring_text(&func.body),
         // Decorators are not extracted yet; `Unknown` keeps a
         // framework-registered function from reading as unannotated.
         attributes: SyntaxFact::Unknown,
@@ -574,50 +574,46 @@ pub fn extract_re_exports(
 ) -> Result<Vec<ReExportShape>, PythonParseError> {
     let parsed = parse_module(source)?.into_syntax();
     let import_base = relative_import_base(module, package_init);
-    let mut out = Vec::new();
-    let mut push = |name: Option<String>, target: String| {
-        out.push(ReExportShape {
+    Ok(parsed
+        .body
+        .iter()
+        .flat_map(|stmt| re_exported_names(stmt, &import_base))
+        .map(|(name, target)| ReExportShape {
             module: module.to_owned(),
             name,
             target,
-        });
-    };
-    for stmt in &parsed.body {
-        match stmt {
-            Stmt::Import(StmtImport { names, .. }) => {
-                for alias in names {
-                    if let Some(asname) = &alias.asname {
-                        push(
-                            Some(asname.as_str().to_owned()),
-                            dotted_to_module_path(alias.name.as_str()),
-                        );
-                    }
-                }
-            }
-            Stmt::ImportFrom(from) => {
-                let Some(base) = resolve_from_base(
-                    &import_base,
-                    from.level,
-                    from.module.as_ref().map(|m| m.as_str()),
-                ) else {
-                    continue;
-                };
-                for alias in &from.names {
-                    let imported = alias.name.as_str();
-                    if imported == "*" {
-                        if !base.is_empty() {
-                            push(None, base.clone());
-                        }
-                        continue;
-                    }
-                    let local = alias.asname.as_ref().map_or(imported, |n| n.as_str());
-                    push(Some(local.to_owned()), qualify_module(&base, imported));
-                }
-            }
-            _ => {}
+        })
+        .collect())
+}
+
+/// The `(name, target)` pairs one module-scope statement re-exports;
+/// `import *` has no name of its own.
+fn re_exported_names(stmt: &Stmt, import_base: &str) -> Vec<(Option<String>, String)> {
+    match stmt {
+        Stmt::Import(StmtImport { names, .. }) => names
+            .iter()
+            .filter_map(|alias| {
+                let asname = alias.asname.as_ref()?.as_str().to_owned();
+                Some((Some(asname), dotted_to_module_path(alias.name.as_str())))
+            })
+            .collect(),
+        Stmt::ImportFrom(from) => {
+            let Some(base) = resolve_from_base(import_base, "::", from) else {
+                return Vec::new();
+            };
+            from.names
+                .iter()
+                .filter_map(|alias| match alias.name.as_str() {
+                    "*" => (!base.is_empty()).then(|| (None, base.clone())),
+                    imported => Some((
+                        Some(local_name(alias).to_owned()),
+                        qualify_module(&base, imported),
+                    )),
+                })
+                .collect()
         }
+        _ => Vec::new(),
     }
-    Ok(out)
 }
 
 /// The module path relative imports climb from: a plain module's own
@@ -640,28 +636,18 @@ fn collect_imports(body: &[Stmt], module: &str) -> Vec<ImportShape> {
                 out.extend(names.iter().map(module_import_shape));
             }
             Stmt::ImportFrom(from) => {
-                let Some(base) =
-                    resolve_from_base(module, from.level, from.module.as_ref().map(|m| m.as_str()))
-                else {
+                let Some(base) = resolve_from_base(module, "::", from) else {
                     continue;
                 };
-                for alias in &from.names {
+                let named = from.names.iter().filter(|alias| &alias.name != "*");
+                out.extend(named.map(|alias| {
                     let imported = alias.name.as_str();
-                    if imported == "*" {
-                        continue;
-                    }
-                    let local = alias
-                        .asname
-                        .as_ref()
-                        .map(|n| n.as_str().to_owned())
-                        .unwrap_or_else(|| imported.to_owned());
-                    let target = if base.is_empty() {
-                        imported.to_owned()
-                    } else {
-                        format!("{base}::{imported}")
-                    };
-                    out.push(import_shape(Some(local), target, Some(imported.to_owned())));
-                }
+                    import_shape(
+                        Some(local_name(alias).to_owned()),
+                        qualify_module(&base, imported),
+                        Some(imported.to_owned()),
+                    )
+                }));
             }
             _ => {}
         }

@@ -214,43 +214,51 @@ pub(crate) fn build_ts_graph(path: &Path) -> Result<ModuleGraph, CrateAnalyzerEr
     ))
 }
 
-/// Python is reached without a root marker — either an explicit `.py`
-/// file or as the directory fallback — so an empty walk is the only
-/// signal that the path was never a Python root, so it is unsupported.
-/// An explicit Go module marker, by contrast, is evidence enough that
-/// the caller meant that root: a module with no packages yet is an
-/// empty graph, not a misuse.
 fn build_python_graph(
     path: &Path,
     filter: &AnalyzePathFilter,
 ) -> Result<ModuleGraph, CrateAnalyzerError> {
     let modules = lens_py::build_module_tree(path, &filter.compile(path)?)?;
-    if modules.is_empty() {
-        return Err(unsupported_root(path));
-    }
-    let edges = lens_py::extract_edges(&modules);
-    Ok(ModuleGraph::new(
-        path.to_path_buf(),
+    markerless_graph(
+        path,
         ModuleLabeler::python(),
         modules,
-        edges,
-    ))
+        lens_py::extract_edges,
+    )
 }
 
-/// Quint is the last directory fallback, after Python; an empty walk
-/// means the path was never a Quint root either.
 fn build_quint_graph(
     path: &Path,
     filter: &AnalyzePathFilter,
 ) -> Result<ModuleGraph, CrateAnalyzerError> {
     let modules = lens_quint::build_module_tree(path, &filter.compile(path)?)?;
+    markerless_graph(
+        path,
+        ModuleLabeler::quint(),
+        modules,
+        lens_quint::extract_edges,
+    )
+}
+
+/// Python and Quint are reached without a root marker — either an
+/// explicit source file or as a directory fallback — so an empty walk is
+/// the only signal that the path was never their root, and it is
+/// unsupported. An explicit Go module marker, by contrast, is evidence
+/// enough that the caller meant that root: a module with no packages yet
+/// is an empty graph, not a misuse.
+fn markerless_graph<M: Into<ModuleFile>>(
+    path: &Path,
+    labeler: ModuleLabeler,
+    modules: Vec<M>,
+    extract_edges: impl FnOnce(&[M]) -> Vec<CouplingEdge>,
+) -> Result<ModuleGraph, CrateAnalyzerError> {
     if modules.is_empty() {
         return Err(unsupported_root(path));
     }
-    let edges = lens_quint::extract_edges(&modules);
+    let edges = extract_edges(&modules);
     Ok(ModuleGraph::new(
         path.to_path_buf(),
-        ModuleLabeler::quint(),
+        labeler,
         modules,
         edges,
     ))

@@ -16,7 +16,7 @@ use ruff_python_ast::visitor::{Visitor, walk_stmt};
 use ruff_python_ast::{Stmt, StmtImport, StmtImportFrom};
 use ruff_python_parser::parse_module;
 
-use crate::module_path::module_segments;
+use crate::module_path::{module_segments, resolve_from_base};
 
 /// One Python module (file) in the scanned tree.
 #[derive(Debug, Clone)]
@@ -177,12 +177,7 @@ impl<'a> ImportVisitor<'a> {
     }
 
     fn push_from_import(&mut self, stmt: &StmtImportFrom) {
-        let base = resolve_from_base(
-            self.current_py,
-            stmt.level,
-            stmt.module.as_ref().map(|m| m.as_str()),
-        );
-        let Some(base) = base else {
+        let Some(base) = resolve_from_base(self.current_py, ".", stmt) else {
             return;
         };
 
@@ -273,30 +268,6 @@ fn resolve_module(
         }
     }
     None
-}
-
-fn resolve_from_base(current: &str, level: u32, module: Option<&str>) -> Option<String> {
-    let mut segs: Vec<&str> = if level == 0 || current.is_empty() {
-        Vec::new()
-    } else {
-        current.split('.').collect()
-    };
-
-    if level != 0 {
-        let pops = level as usize;
-        if pops > segs.len() {
-            return None;
-        }
-        segs.truncate(segs.len() - pops);
-    }
-
-    if let Some(module) = module
-        && !module.is_empty()
-    {
-        segs.extend(module.split('.'));
-    }
-
-    Some(segs.join("."))
 }
 
 #[cfg(test)]
@@ -564,11 +535,5 @@ mod tests {
         let edges = extract_edges(&modules);
 
         assert!(edges.contains(&e("crate::a::b::c::d::e", "crate::a::b::c::util", "util")));
-    }
-
-    #[test]
-    fn resolve_from_base_allows_level_equal_to_current_depth() {
-        let base = super::resolve_from_base("pkg.sub.mod", 3, None);
-        assert_eq!(base.as_deref(), Some(""));
     }
 }

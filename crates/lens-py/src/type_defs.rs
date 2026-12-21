@@ -15,7 +15,7 @@ use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
 
 use crate::attrs::{dotted_path, is_test_class};
-use crate::parser::{PythonParseError, annotation_paths};
+use crate::parser::{PythonParseError, annotation_paths, docstring_text};
 
 /// Extract every data-shaped class, `Enum` subclass, and `type` alias
 /// in `source`.
@@ -92,7 +92,7 @@ fn class_shape(class: &StmtClassDef, is_test: bool, ctx: &ExtractContext) -> Opt
         members,
         variants: Vec::new(),
         generics: Vec::new(),
-        doc: docstring(&class.body),
+        doc: docstring_text(&class.body),
         span: ctx.span(&class.name, class),
         is_test,
     })
@@ -122,7 +122,7 @@ fn enum_class_shape(class: &StmtClassDef, is_test: bool, ctx: &ExtractContext) -
         members: Vec::new(),
         variants,
         generics: Vec::new(),
-        doc: docstring(&class.body),
+        doc: docstring_text(&class.body),
         span: ctx.span(&class.name, class),
         is_test,
     }
@@ -195,19 +195,6 @@ fn has_dataclass_decorator(class: &StmtClassDef) -> bool {
             Some(["dataclass"]) | Some(["dataclasses", "dataclass"])
         )
     })
-}
-
-/// PEP 257 class docstring: a string-literal expression statement as the
-/// first statement of the body.
-fn docstring(body: &[Stmt]) -> Option<String> {
-    let Some(Stmt::Expr(first)) = body.first() else {
-        return None;
-    };
-    let Expr::StringLiteral(literal) = first.value.as_ref() else {
-        return None;
-    };
-    let text = literal.value.to_str().trim().to_owned();
-    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
