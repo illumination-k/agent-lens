@@ -491,6 +491,15 @@ fn arr<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// Every `key` row of a report grouped under `modules`, paired with the
+/// file it names; rows without one are skipped.
+fn module_rows<'a>(report: &'a Value, key: &str) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    arr(report, "modules")
+        .iter()
+        .flat_map(move |module| arr(module, key))
+        .filter_map(|row| Some((str_of(row, "file")?, row)))
+}
+
 fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
@@ -523,46 +532,68 @@ fn short_name(qualified: &str) -> &str {
 // ---- Per-file extractors -------------------------------------------------
 
 /// Worst function per file, files with anything at or above the floor.
-/// The JSON carries every function in source order, so ordering is the
-/// extractor's job here.
 fn complexity(report: &Value, base: &Path) -> Extraction {
-    let mut rows: Vec<(u64, u64, PathBuf, String)> = Vec::new();
-    for file in arr(report, "files") {
-        let Some(path) = str_of(file, "file") else {
-            continue;
-        };
-        let Some((cognitive, name, over_floor)) = worst_function(arr(file, "functions")) else {
-            continue;
-        };
-        if cognitive < COGNITIVE_FLOOR {
-            continue;
-        }
-        let mut headline = format!("cognitive {cognitive} (`{name}`)");
-        if over_floor > 1 {
-            let _ = write!(headline, " +{} more ≥{COGNITIVE_FLOOR}", over_floor - 1);
-        }
-        rows.push((cognitive, over_floor, from_base(base, path), headline));
-    }
-    ranked_by_worst(rows)
+    let worst = WorstPerFile {
+        entries: "functions",
+        score: "cognitive",
+        label: "name",
+        floor: COGNITIVE_FLOOR,
+        metric: "cognitive",
+        rest: &format!("more ≥{COGNITIVE_FLOOR}"),
+    };
+    worst.extract(report, base)
 }
 
-/// The first of the most cognitively complex functions, with how many
-/// functions sit at or above the floor.
-fn worst_function(functions: &[Value]) -> Option<(u64, &str, u64)> {
-    let mut worst: Option<(u64, &str)> = None;
-    let mut over_floor = 0u64;
-    for function in functions {
-        let Some(cognitive) = u64_of(function, "cognitive") else {
-            continue;
-        };
-        if cognitive >= COGNITIVE_FLOOR {
-            over_floor += 1;
-        }
-        if worst.is_none_or(|(max, _)| cognitive > max) {
-            worst = Some((cognitive, str_of(function, "name").unwrap_or("?")));
-        }
+/// How to read a per-file report whose rows are scored entries: the JSON
+/// keys to follow, the floor, and the wording of the headline.
+struct WorstPerFile<'a> {
+    /// Array key of the scored entries under each file.
+    entries: &'a str,
+    score: &'a str,
+    label: &'a str,
+    floor: u64,
+    /// What the headline calls the score.
+    metric: &'a str,
+    /// What the headline calls the other entries over the floor.
+    rest: &'a str,
+}
+
+impl WorstPerFile<'_> {
+    /// The JSON carries every entry in source order, so ordering is this
+    /// extractor's job.
+    fn extract(&self, report: &Value, base: &Path) -> Extraction {
+        let rows = arr(report, "files")
+            .iter()
+            .filter_map(|file| {
+                let path = from_base(base, str_of(file, "file")?);
+                let (score, label, over_floor) = self.worst(arr(file, self.entries))?;
+                let mut headline = format!("{} {score} (`{label}`)", self.metric);
+                if over_floor > 1 {
+                    let _ = write!(headline, " +{} {}", over_floor - 1, self.rest);
+                }
+                Some((score, over_floor, path, headline))
+            })
+            .collect();
+        ranked_by_worst(rows)
     }
-    worst.map(|(cognitive, name)| (cognitive, name, over_floor))
+
+    /// The highest score among the entries at or above the floor, with
+    /// that entry's label and how many entries clear the floor. The first
+    /// of tied entries wins.
+    fn worst<'v>(&self, entries: &'v [Value]) -> Option<(u64, &'v str, u64)> {
+        let mut worst: Option<(u64, &str)> = None;
+        let mut over_floor = 0u64;
+        for entry in entries {
+            let Some(score) = u64_of(entry, self.score).filter(|score| *score >= self.floor) else {
+                continue;
+            };
+            over_floor += 1;
+            if worst.is_none_or(|(max, _)| score > max) {
+                worst = Some((score, str_of(entry, self.label).unwrap_or("?")));
+            }
+        }
+        worst.map(|(score, label)| (score, label, over_floor))
+    }
 }
 
 /// Rows keyed `(worst, count, path, headline)`: worst first, then the
@@ -581,35 +612,15 @@ fn ranked_by_worst(mut rows: Vec<(u64, u64, PathBuf, String)>) -> Extraction {
 /// Worst split unit per file. LCOM4 counts disconnected method groups,
 /// so 1 is cohesive and the floor starts at 2.
 fn cohesion(report: &Value, base: &Path) -> Extraction {
-    let mut rows: Vec<(u64, u64, PathBuf, String)> = Vec::new();
-    for file in arr(report, "files") {
-        let Some(path) = str_of(file, "file") else {
-            continue;
-        };
-        let mut worst: Option<(u64, &str)> = None;
-        let mut split = 0u64;
-        for unit in arr(file, "units") {
-            let Some(lcom4) = u64_of(unit, "lcom4") else {
-                continue;
-            };
-            if lcom4 < LCOM4_FLOOR {
-                continue;
-            }
-            split += 1;
-            let label = str_of(unit, "label").unwrap_or("?");
-            if worst.is_none_or(|(max, _)| lcom4 > max) {
-                worst = Some((lcom4, label));
-            }
-        }
-        if let Some((lcom4, label)) = worst {
-            let mut headline = format!("LCOM4 {lcom4} (`{label}`)");
-            if split > 1 {
-                let _ = write!(headline, " +{} more split units", split - 1);
-            }
-            rows.push((lcom4, split, from_base(base, path), headline));
-        }
-    }
-    ranked_by_worst(rows)
+    let worst = WorstPerFile {
+        entries: "units",
+        score: "lcom4",
+        label: "label",
+        floor: LCOM4_FLOOR,
+        metric: "LCOM4",
+        rest: "more split units",
+    };
+    worst.extract(report, base)
 }
 
 /// Clusters are already ranked (max similarity, then size); a file's
@@ -1041,16 +1052,10 @@ fn hub_headline(mut parts: Vec<String>) -> String {
 /// order and re-sorting per-file totals keeps the worst files first.
 fn untested(report: &Value, base: &Path) -> Extraction {
     let mut per_file: HashMap<PathBuf, (u64, u64)> = HashMap::new();
-    for module in arr(report, "modules") {
-        for function in arr(module, "functions") {
-            let Some(file) = str_of(function, "file") else {
-                continue;
-            };
-            let loc = u64_of(function, "loc").unwrap_or(0);
-            let entry = per_file.entry(from_base(base, file)).or_insert((0, 0));
-            entry.0 += 1;
-            entry.1 += loc;
-        }
+    for (file, function) in module_rows(report, "functions") {
+        let entry = per_file.entry(from_base(base, file)).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += u64_of(function, "loc").unwrap_or(0);
     }
     let mut rows: Vec<(u64, u64, PathBuf)> = per_file
         .into_iter()
@@ -1094,21 +1099,15 @@ fn untested(report: &Value, base: &Path) -> Extraction {
 /// rank files by.
 fn unreachable(report: &Value, base: &Path) -> Extraction {
     let mut per_file: HashMap<PathBuf, (u64, u64, u64)> = HashMap::new();
-    for module in arr(report, "modules") {
-        for finding in arr(module, "findings") {
-            let Some(file) = str_of(finding, "file") else {
-                continue;
-            };
-            let loc = u64_of(finding, "loc").unwrap_or(0);
-            let entry = per_file.entry(from_base(base, file)).or_insert((0, 0, 0));
-            match str_of(finding, "tier") {
-                Some("confirmed") => {
-                    entry.0 += 1;
-                    entry.1 += loc;
-                }
-                Some("likely") => entry.2 += 1,
-                _ => {}
+    for (file, finding) in module_rows(report, "findings") {
+        let entry = per_file.entry(from_base(base, file)).or_insert((0, 0, 0));
+        match str_of(finding, "tier") {
+            Some("confirmed") => {
+                entry.0 += 1;
+                entry.1 += u64_of(finding, "loc").unwrap_or(0);
             }
+            Some("likely") => entry.2 += 1,
+            _ => {}
         }
     }
     let mut rows: Vec<(u64, u64, u64, PathBuf)> = per_file
@@ -1156,13 +1155,8 @@ fn unreachable(report: &Value, base: &Path) -> Extraction {
 /// Over-exposed declarations folded per file, plus the corpus share.
 fn visibility(report: &Value, base: &Path) -> Extraction {
     let mut per_file: HashMap<PathBuf, u64> = HashMap::new();
-    for module in arr(report, "modules") {
-        for finding in arr(module, "findings") {
-            let Some(file) = str_of(finding, "file") else {
-                continue;
-            };
-            *per_file.entry(from_base(base, file)).or_insert(0) += 1;
-        }
+    for (file, _) in module_rows(report, "findings") {
+        *per_file.entry(from_base(base, file)).or_insert(0) += 1;
     }
     let mut rows: Vec<(u64, PathBuf)> = per_file
         .into_iter()

@@ -14,6 +14,7 @@
 use std::path::Path;
 
 use lens_domain::path_segments;
+use ruff_python_ast::{Alias, StmtImportFrom};
 
 /// Module-path segments for `rel`, a `.py` file path relative to the
 /// analysis root.
@@ -38,29 +39,37 @@ pub fn module_segments(rel: &Path) -> Vec<String> {
     segments
 }
 
-/// Resolve the lexical base module of a `from X import ...` statement.
+/// Resolve the lexical base module of a `from X import ...` statement in
+/// the module `current`. `separator` is the spelling `current` uses and
+/// the result keeps: `::` for canonical module paths, `.` for Python's
+/// own dotted names.
 ///
 /// Returns `None` when a relative import outruns the available depth
 /// (e.g. `from ... import x` in a top-level file).
-pub(crate) fn resolve_from_base(current: &str, level: u32, module: Option<&str>) -> Option<String> {
-    let mut segments: Vec<String> = if level == 0 || current.is_empty() {
+pub(crate) fn resolve_from_base(
+    current: &str,
+    separator: &str,
+    from: &StmtImportFrom,
+) -> Option<String> {
+    let level = from.level as usize;
+    let mut segments: Vec<&str> = if level == 0 || current.is_empty() {
         Vec::new()
     } else {
-        current.split("::").map(ToOwned::to_owned).collect()
+        current.split(separator).collect()
     };
-    if level != 0 {
-        let pops = level as usize;
-        if pops > segments.len() {
-            return None;
-        }
-        segments.truncate(segments.len() - pops);
-    }
-    if let Some(module) = module
+    segments.truncate(segments.len().checked_sub(level)?);
+    if let Some(module) = &from.module
         && !module.is_empty()
     {
-        segments.extend(module.split('.').map(ToOwned::to_owned));
+        segments.extend(module.split('.'));
     }
-    Some(segments.join("::"))
+    Some(segments.join(separator))
+}
+
+/// The name an import alias binds: its `as` name, or the imported name
+/// itself.
+pub(crate) fn local_name(alias: &Alias) -> &str {
+    alias.asname.as_ref().unwrap_or(&alias.name).as_str()
 }
 
 pub(crate) fn dotted_to_module_path(dotted: &str) -> String {
@@ -79,6 +88,8 @@ pub(crate) fn top_segment(dotted: &str) -> &str {
 mod tests {
     use super::*;
     use rstest::rstest;
+    use ruff_python_ast::Stmt;
+    use ruff_python_parser::parse_module;
 
     #[rstest]
     #[case("main.py", vec!["main"])]
@@ -97,5 +108,43 @@ mod tests {
         #[case] expected: Vec<&str>,
     ) {
         assert_eq!(module_segments(Path::new(rel)), expected);
+    }
+
+    #[rstest]
+    #[case::absolute("from a.b import x", Some(("a", "b")))]
+    #[case::sibling("from . import x", Some(("pkg", "sub")))]
+    #[case::relative_module("from ..a import x", Some(("pkg", "a")))]
+    #[case::outruns_depth("from .... import x", None)]
+    fn resolve_from_base_keeps_the_callers_separator(
+        #[case] src: &str,
+        #[case] expected: Option<(&str, &str)>,
+        #[values(".", "::")] separator: &str,
+    ) {
+        let current = ["pkg", "sub", "mod"].join(separator);
+        assert_eq!(
+            resolve_from_base(&current, separator, &from_import(src)),
+            expected.map(|(head, tail)| format!("{head}{separator}{tail}")),
+        );
+    }
+
+    #[rstest]
+    #[case::level_equal_to_depth("pkg.sub.mod", "from ... import x", Some(""))]
+    #[case::absolute_in_root("", "from a import x", Some("a"))]
+    #[case::relative_in_root("", "from . import x", None)]
+    fn resolve_from_base_at_the_root(
+        #[case] current: &str,
+        #[case] src: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let base = resolve_from_base(current, ".", &from_import(src));
+        assert_eq!(base.as_deref(), expected);
+    }
+
+    fn from_import(src: &str) -> StmtImportFrom {
+        let body = parse_module(src).expect("valid source").into_syntax().body;
+        match body.first() {
+            Some(Stmt::ImportFrom(from)) => from.clone(),
+            other => panic!("expected a from-import, got {other:?}"),
+        }
     }
 }

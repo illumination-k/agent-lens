@@ -90,7 +90,7 @@ fn function_def_from(
         end_line,
         is_test,
         signature: Some(signature_info(func, is_method)),
-        doc: docstring_text(func),
+        doc: docstring_text(&func.body),
         implements: None,
         tree: function_body_tree(func),
     }
@@ -204,10 +204,10 @@ pub(crate) fn annotation_paths(expr: &Expr, out: &mut Vec<String>) {
 }
 
 /// PEP 257 docstring: a string-literal expression statement as the first
-/// statement of the body. Implicit concatenation is folded by ruff's AST,
+/// statement of a function or class body. Implicit concatenation is folded by ruff's AST,
 /// so `to_str` sees the full text. Returns `None` when absent or blank.
-pub(crate) fn docstring_text(func: &StmtFunctionDef) -> Option<String> {
-    let Some(Stmt::Expr(first)) = func.body.first() else {
+pub(crate) fn docstring_text(body: &[Stmt]) -> Option<String> {
+    let Some(Stmt::Expr(first)) = body.first() else {
         return None;
     };
     let Expr::StringLiteral(literal) = first.value.as_ref() else {

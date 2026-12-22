@@ -34,7 +34,7 @@ use ruff_python_semantic::{
 use ruff_python_stdlib::builtins::{python_builtins, python_magic_globals};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use crate::module_path::{dotted_to_module_path, resolve_from_base, top_segment};
+use crate::module_path::{dotted_to_module_path, local_name, resolve_from_base, top_segment};
 
 /// The newest Python minor version whose builtins are bound. A builtin
 /// that an older interpreter lacks costs nothing: a module that defines a
@@ -301,14 +301,10 @@ impl<'a> Binder<'a, '_> {
     }
 
     fn visit_import_from(&mut self, from: &'a StmtImportFrom) {
-        let base = resolve_from_base(
-            self.module,
-            from.level,
-            from.module.as_ref().map(|m| m.as_str()),
-        );
+        let base = resolve_from_base(self.module, "::", from);
         for alias in from.names.iter().filter(|alias| &alias.name != "*") {
             let imported = alias.name.as_str();
-            let local = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+            let local = local_name(alias);
             match base.as_deref() {
                 Some(base) => {
                     let kind = BindingKind::FromImport(FromImport {
