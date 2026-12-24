@@ -334,6 +334,11 @@ fn add_field_edges(ty: &TypeState<'_>, table: &NodeTable<'_>, edges: &mut EdgeSe
             edges.add(table.function(id), target, RefKind::Field, 1);
         }
     }
+    for (id, method) in &ty.method_uses {
+        if let Some(method) = table.named(StateLang::Go, method) {
+            edges.add(table.function(*id), method, RefKind::Mention, 1);
+        }
+    }
 }
 
 /// Add the resolved calls and return how many call sites were left out
@@ -520,6 +525,36 @@ mod tests {
             .collect();
         assert_eq!(callers, ["with"]);
         assert_eq!(graph.guessed_call_count, 2);
+    }
+
+    /// `s.fast` without a call hands the method on, its own or one an
+    /// embedded struct declares.
+    #[test]
+    fn a_method_taken_as_a_value_is_a_mention() {
+        assert_eq!(
+            edges(&[
+                (
+                    "a/e.go",
+                    "package a\n\ntype E struct{}\n\nfunc (e *E) slow() {}\n"
+                ),
+                (
+                    "a/s.go",
+                    "package a\n\ntype S struct {\n\tE\n\trun func()\n}\n\nfunc (s *S) fast() {}\n",
+                ),
+                (
+                    "a/n.go",
+                    "package a\n\nfunc pick(s *S) { s.run = s.fast; s.run = s.slow; s.nope() }\n",
+                ),
+            ]),
+            [
+                "a/e.go:E::slow -> a/e.go:E Mention 1",
+                "a/n.go:pick -> a/e.go:E::slow Mention 1",
+                "a/n.go:pick -> a/s.go:S Field 1",
+                "a/n.go:pick -> a/s.go:S::fast Mention 1",
+                "a/s.go:S -> a/e.go:E Mention 1",
+                "a/s.go:S::fast -> a/s.go:S Mention 1",
+            ]
+        );
     }
 
     /// Two impls of one method share a name but not their callers' lines.

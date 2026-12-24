@@ -175,6 +175,9 @@ pub(super) struct TypeState<'a> {
     pub methods: Vec<FunctionId>,
     /// Parallel to `decl.fields`.
     pub usage: Vec<BTreeMap<FunctionId, Usage>>,
+    /// Go methods a function selects on a value of this type, called or
+    /// taken as a value, by qualified name.
+    pub method_uses: BTreeSet<(FunctionId, String)>,
     /// Selectors named like one of the fields, on a value whose type
     /// could not be resolved.
     pub unresolved_selectors: usize,
@@ -207,6 +210,9 @@ pub(super) fn join(files: &[StateFile]) -> Vec<TypeState<'_>> {
             match resolver.target(lang, &access.owner, &access.field) {
                 Target::Fields(ty, fields) => types[ty].record(&fields, id, access.kind),
                 Target::Unresolved(name) => *unresolved.entry((lang, name)).or_default() += 1,
+                Target::Method(ty, method) => {
+                    types[ty].method_uses.insert((id, method));
+                }
                 Target::Elsewhere => {}
             }
         }
@@ -247,7 +253,9 @@ impl TypeState<'_> {
 enum Target<'f> {
     /// Fields (by index) of the type at this index.
     Fields(usize, Vec<usize>),
-    /// A method, or a field of a type outside the corpus.
+    /// The method of this name, on a value of the type at this index.
+    Method(usize, String),
+    /// A field of a type outside the corpus.
     Elsewhere,
     /// The value's type is unknown, so the selector could be any type's
     /// field of this name.
@@ -308,6 +316,7 @@ impl<'a> Resolver<'a> {
                 file,
                 decl,
                 methods: Vec::new(),
+                method_uses: BTreeSet::new(),
                 usage: vec![BTreeMap::new(); decl.fields.len()],
                 unresolved_selectors: 0,
                 holds: Vec::new(),
@@ -345,8 +354,16 @@ impl<'a> Resolver<'a> {
             (StateLang::Go, FieldTarget::Named(name)) => self.go.field_declarer(owner_name, name),
             _ => Some(owner_name),
         };
-        let Some(ty) = declarer.and_then(|name| self.index.get(&(lang, name)).copied()) else {
-            return Target::Elsewhere;
+        let index = |name: &str| self.index.get(&(lang, name)).copied();
+        let Some(ty) = declarer.and_then(index) else {
+            let method = match (lang, field) {
+                (StateLang::Go, FieldTarget::Named(name)) => self.go.method_named(owner_name, name),
+                _ => None,
+            };
+            return match (index(owner_name), method) {
+                (Some(ty), Some(method)) => Target::Method(ty, method),
+                _ => Target::Elsewhere,
+            };
         };
         let fields = self.declared[ty].1.fields.iter().enumerate();
         let named: Vec<usize> = fields
