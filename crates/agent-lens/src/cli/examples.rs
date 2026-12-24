@@ -180,6 +180,8 @@ Examples:
 
     agent-lens analyze hubs src/ --format md --top 10
     agent-lens analyze hubs src/ --exclude-tests --format md
+    agent-lens analyze hubs . --movable --exclude-tests --format md
+    agent-lens analyze hubs . --movable --allow golang.org/x --format md
 ";
 
 pub const FOOTPRINT: &str = "\

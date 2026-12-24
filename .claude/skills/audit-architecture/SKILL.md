@@ -92,6 +92,12 @@ agent-lens analyze communities ./pkg/billing --granularity source-file --format 
 
 Two things to discount before acting. Only resolved references become edges, so a module whose imports the extractor cannot resolve looks under-connected to its own neighbours — check the file before believing a row with `→declared 0`. And modularity has a resolution limit: a small genuine cluster can be absorbed into a larger neighbour, which is why every community reports its size.
 
+`communities` moves files; for single functions filed a layer too high (Go, Rust), list the ones whose whole reach already lies in a lower module:
+
+```bash
+agent-lens analyze hubs <path> --movable --exclude-tests --format md
+```
+
 ### 4. Module read-cost (transitive span)
 
 `coupling`'s `transitive` and `files` columns estimate how much of the crate an agent must hold in context to safely change a given module. For TS/JS frameworks where there is no single entry (Next.js App Router, Remix, Astro), pass `path` as the project root and merge several entry trees with `--entry-glob` (repeatable):

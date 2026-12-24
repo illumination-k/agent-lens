@@ -89,6 +89,7 @@ fn bench_language_adapters(c: &mut Criterion) {
     });
     // The declaration graph: field uses, calls and mentions joined.
     let files = CyclesAnalyzer::new().with_granularity(CyclesGranularity::SourceFile);
+    let movable = HubsAnalyzer::new().with_movable(true);
     let seams = CohesionAnalyzer::new().with_seams(true);
     for (lang, dir) in [("go", &go), ("rust", &rust)] {
         group.bench_with_input(
@@ -96,6 +97,9 @@ fn bench_language_adapters(c: &mut Criterion) {
             dir,
             |b, dir| b.iter(|| support::consume(files.analyze(dir.path(), JSON))),
         );
+        group.bench_with_input(BenchmarkId::new("hubs_movable", lang), dir, |b, dir| {
+            b.iter(|| support::consume(movable.analyze(dir.path(), JSON)));
+        });
         group.bench_with_input(BenchmarkId::new("cohesion_seams", lang), dir, |b, dir| {
             b.iter(|| support::consume(seams.analyze(dir.path(), JSON)));
         });

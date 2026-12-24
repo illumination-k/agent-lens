@@ -19,6 +19,9 @@
 //!   This is the deterministic, clustering-free fragment of "feature
 //!   envy".
 //!
+//! `--movable` reports functions that could move down a layer instead
+//! ([`movable`]).
+//!
 //! Conventions shared with the rest of the graph-analyzer family:
 //! resolved edges only (degrees are lower bounds; per-node non-resolved
 //! call counts and the per-module confidence summary are cited in the
@@ -26,6 +29,10 @@
 //! metrics (never absolute thresholds), and deterministic output — the
 //! PageRank importance pass runs a fixed 100 iterations with no
 //! epsilon so scores are bit-stable across runs.
+
+mod movable;
+#[cfg(test)]
+mod movable_tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -37,8 +44,9 @@ use super::call_graph::model::{
 };
 use super::call_graph::{CallGraph, CallGraphBuilder, delegate_call_graph_builders};
 use super::format::{render_module_confidence, render_overflow_in};
+use super::jsonl::UnsupportedFormat;
 use super::options::analyzer_options;
-use super::runner::render_graph_report;
+use super::runner::{render_graph_report, render_report};
 use super::{AnalyzeRoots, AnalyzerError, OutputFormat};
 use lens_domain::graph_algo::{
     PAGERANK_DAMPING, PAGERANK_ITERATIONS, pagerank, percentile_buckets,
@@ -69,6 +77,18 @@ analyzer_options! {
     /// `analyze hubs` flags, and the `[profile.<name>.hubs]` table.
     pub struct HubsOptions {
         @shared(ranking);
+        /// Report the functions that could move to a module further down
+        /// instead: everything they refer to, through the helpers of
+        /// their own module, is in the target module or in what it
+        /// already depends on. Reads Go and Rust.
+        #[arg(long)]
+        pub movable: bool,
+        /// External package a function may bring to a target that does
+        /// not reach it yet, as an import path (Go) or crate name
+        /// (Rust), sub-packages included. Repeatable; needs
+        /// `--movable`. The standard library is always allowed.
+        #[arg(long, value_name = "PACKAGE")]
+        pub allow: Vec<String>,
     }
 }
 
@@ -78,6 +98,8 @@ pub struct HubsAnalyzer {
     builder: CallGraphBuilder,
     only_tests: bool,
     top: Option<usize>,
+    movable: bool,
+    allow: Vec<String>,
 }
 
 impl HubsAnalyzer {
@@ -86,6 +108,8 @@ impl HubsAnalyzer {
     /// only seam between parsed options and the analyzer.
     pub fn with_options(self, opts: HubsOptions) -> Self {
         self.with_top(opts.top)
+            .with_movable(opts.movable)
+            .with_allow(opts.allow)
     }
 
     pub fn new() -> Self {
@@ -105,11 +129,38 @@ impl HubsAnalyzer {
         self
     }
 
+    /// Report the functions that could move down a layer.
+    pub fn with_movable(mut self, movable: bool) -> Self {
+        self.movable = movable;
+        self
+    }
+
+    /// External packages a moved function may bring along.
+    pub fn with_allow(mut self, allow: Vec<String>) -> Self {
+        self.allow = allow;
+        self
+    }
+
     pub fn analyze(
         &self,
         roots: impl Into<AnalyzeRoots>,
         format: OutputFormat,
     ) -> Result<String, AnalyzerError> {
+        if self.movable {
+            if format == OutputFormat::Jsonl {
+                return Err(UnsupportedFormat.into());
+            }
+            let report = movable::MovableReport::build(
+                self.builder.path_filter(),
+                &roots.into(),
+                &self.allow,
+            )?;
+            let limit = self.top.unwrap_or(DEFAULT_TOP);
+            return render_report(&report, format, || report.render_markdown(limit));
+        }
+        if !self.allow.is_empty() {
+            return Err(AnalyzerError::HubsAllowOnly);
+        }
         render_graph_report(
             &self.builder,
             roots,

@@ -82,6 +82,12 @@ pub(super) struct DeclGraph {
     pub edges: Vec<DeclEdge>,
     /// Parallel to the scan: the node of each file's functions.
     functions: Vec<Vec<usize>>,
+    /// External packages by the node that names them, the standard
+    /// library left out.
+    pub external_packages: Vec<(usize, String)>,
+    /// Parallel to `nodes`: calls and selectors in it whose target is
+    /// not known, by the three reasons counted below.
+    pub unresolved: Vec<usize>,
     /// Nodes of types and values by file, name and first line.
     declarations: Vec<Vec<usize>>,
     /// Scanned files in a language the graph does not read.
@@ -130,8 +136,14 @@ impl DeclGraph {
         for ty in types {
             add_field_edges(ty, &table, &mut edges);
         }
-        add_mention_edges(&scan.files, &table, &mut edges);
-        let guessed_call_count = add_call_edges(calls, &table, &mut edges);
+        let external_packages = add_mention_edges(&scan.files, &table, &mut edges);
+        let mut unresolved = vec![0; table.nodes.len()];
+        for (file, nodes) in scan.files.iter().zip(&table.functions) {
+            for (function, &node) in file.facts.functions.iter().zip(nodes) {
+                unresolved[node] = function.untyped_selectors.len();
+            }
+        }
+        let guessed_call_count = add_call_edges(calls, &table, &mut edges, &mut unresolved);
         let functions = scan.files.iter().flat_map(|file| &file.facts.functions);
         Self {
             files: scan
@@ -146,6 +158,8 @@ impl DeclGraph {
                     },
                 })
                 .collect(),
+            external_packages,
+            unresolved,
             functions: table.functions,
             declarations: table.declarations,
             nodes: table.nodes,
@@ -167,6 +181,11 @@ impl DeclGraph {
 
     pub(super) fn type_node(&self, ty: &TypeState<'_>) -> Option<usize> {
         type_node(ty, &self.nodes, &self.declarations)
+    }
+
+    /// The Go package or Rust module a declaration is in.
+    pub(super) fn module(&self, node: usize) -> &str {
+        &self.files[self.nodes[node].file].module
     }
 
     /// The package or crate a declaration is in.
@@ -387,7 +406,12 @@ fn add_field_edges(ty: &TypeState<'_>, table: &NodeTable<'_>, edges: &mut EdgeSe
 /// Add the resolved calls and return how many call sites were left out
 /// as guesses: matched by name, in a file with no other sign of the
 /// target. Every other edge has to be in `edges` already.
-fn add_call_edges(calls: &CallGraph, table: &NodeTable<'_>, edges: &mut EdgeSet) -> usize {
+fn add_call_edges(
+    calls: &CallGraph,
+    table: &NodeTable<'_>,
+    edges: &mut EdgeSet,
+    unresolved: &mut [usize],
+) -> usize {
     let mut guessed = 0;
     let named: HashSet<(usize, usize)> = edges
         .0
@@ -409,39 +433,84 @@ fn add_call_edges(calls: &CallGraph, table: &NodeTable<'_>, edges: &mut EdgeSet)
         .collect();
     let node = |id: &Option<String>| nodes.get(id.as_deref()?).copied();
     for edge in &calls.edges {
-        if edge.resolution == Resolution::Resolved
-            && let (Some(from), Some(to)) = (node(&edge.from), node(&edge.to))
-        {
-            let by_name = edge
-                .resolution_method
-                .is_some_and(ResolutionMethod::is_name_fallback);
-            if by_name && is_guess(from, to) {
-                guessed += edge.call_count;
-            } else {
-                edges.add(from, to, RefKind::Call, edge.call_count);
+        let Some(from) = node(&edge.from) else {
+            continue;
+        };
+        match (edge.resolution, node(&edge.to)) {
+            (Resolution::Ambiguous, _) => unresolved[from] += edge.call_count,
+            (Resolution::Resolved, Some(to)) => {
+                let by_name = edge
+                    .resolution_method
+                    .is_some_and(ResolutionMethod::is_name_fallback);
+                if by_name && is_guess(from, to) {
+                    guessed += edge.call_count;
+                    unresolved[from] += edge.call_count;
+                } else {
+                    edges.add(from, to, RefKind::Call, edge.call_count);
+                }
             }
+            _ => {}
         }
     }
     guessed
 }
 
-fn add_mention_edges(files: &[StateFile], table: &NodeTable<'_>, edges: &mut EdgeSet) {
+/// Add the mentions of declarations and return the external packages
+/// that are named, each with the node that does.
+fn add_mention_edges(
+    files: &[StateFile],
+    table: &NodeTable<'_>,
+    edges: &mut EdgeSet,
+) -> Vec<(usize, String)> {
+    let mut external = Vec::new();
     for (index, file) in files.iter().enumerate() {
         let functions = file.facts.functions.iter().map(|f| &f.mentions);
         let declarations = file.facts.declarations.iter().map(|d| &d.mentions);
         let functions = table.functions[index].iter().zip(functions);
         let declarations = table.declarations[index].iter().zip(declarations);
-        for (&from, mentions) in functions.chain(declarations) {
-            for to in mentions
-                .iter()
-                .filter_map(|path| table.named(file.lang, path))
-            {
+        let mentions = functions
+            .chain(declarations)
+            .flat_map(|(&from, mentions)| mentions.iter().map(move |path| (from, path)));
+        for (from, path) in mentions {
+            if let Some(to) = table.named(file.lang, path) {
                 // Two paths can lead to one target; that is one mention.
                 edges.0.entry((from, to, RefKind::Mention)).or_insert(1);
+            } else if let Some(package) = external_package(file, path) {
+                external.push((from, package));
             }
         }
     }
+    external
 }
+
+/// The external package a path that names no declaration leads to: a Go
+/// package or a Rust crate. `None` for the standard library, a builtin,
+/// and an item of the corpus the extraction missed.
+fn external_package(file: &StateFile, path: &str) -> Option<String> {
+    match file.lang {
+        StateLang::Go => {
+            let (package, _) = path.rsplit_once("::")?;
+            // Only an import path that starts with a host name leaves
+            // the standard library.
+            let host = package.split("::").next()?;
+            (package != file.module && host.contains('.')).then(|| package.to_owned())
+        }
+        StateLang::Rust => {
+            let krate = crate_of(path);
+            let is_crate = path != krate
+                && krate != crate_of(&file.module)
+                && !krate.starts_with(char::is_uppercase)
+                && !RUST_BUILTIN_PATHS.contains(&krate);
+            is_crate.then(|| krate.to_owned())
+        }
+    }
+}
+
+/// First segments of Rust paths that are no external crate.
+const RUST_BUILTIN_PATHS: &[&str] = &[
+    "std", "core", "alloc", "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize",
+    "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64",
+];
 
 #[cfg(test)]
 mod tests {
