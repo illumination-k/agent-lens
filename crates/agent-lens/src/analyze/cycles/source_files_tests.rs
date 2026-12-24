@@ -5,6 +5,9 @@ use super::{CyclesAnalyzer, CyclesGranularity};
 use crate::analyze::{AnalyzerError, OutputFormat};
 use crate::test_support::write_file;
 
+/// Declarations one cut names in the markdown.
+const NAMES: usize = 4;
+
 /// Three files around one struct: `store.go` and `bill.go` also call
 /// each other, `report.go` only reads fields and is only named by a
 /// type.
@@ -126,18 +129,19 @@ fn the_reading_compares_the_two_sizes(
 }
 
 #[rstest]
-#[case::file(&["store.go"], 0, 0)]
-#[case::file_path(&["pkg/report.go"], 2, 2)]
-#[case::declaration(&["Store"], 2, 2)]
-#[case::method(&["Store::Save"], 3, 0)]
-#[case::edge(&["bill.go -> store.go"], 2, 0)]
-#[case::edge_the_other_way(&["store.go->bill.go"], 2, 0)]
-#[case::edge_to_a_declaration(&["store.go->charge"], 3, 0)]
-#[case::two(&["store.go->charge", "Store->Report"], 2, 0)]
+#[case::file(&["store.go"], 0, 0, 8)]
+#[case::file_path(&["pkg/report.go"], 2, 2, 4)]
+#[case::declaration(&["Store"], 2, 2, 6)]
+#[case::method(&["Store::Save"], 3, 0, 3)]
+#[case::edge(&["bill.go -> store.go"], 2, 0, 2)]
+#[case::edge_the_other_way(&["store.go->bill.go"], 2, 0, 2)]
+#[case::edge_to_a_declaration(&["store.go->charge"], 3, 0, 1)]
+#[case::two(&["store.go->charge", "Store->Report"], 2, 0, 2)]
 fn without_measures_what_a_cut_leaves(
     #[case] without: &[&str],
     #[case] largest: usize,
     #[case] by_calls: usize,
+    #[case] removed: usize,
 ) {
     let report = report(PACKAGE, without);
     let what_if = &report["what_if"];
@@ -147,6 +151,7 @@ fn without_measures_what_a_cut_leaves(
         what_if["summary"]["largest_by_calls"], by_calls,
         "{what_if}"
     );
+    assert_eq!(what_if["removed_references"], removed);
     // The tangles themselves stay as they are now.
     assert_eq!(report["summary"]["largest"], 3);
 }
@@ -223,6 +228,51 @@ fn markdown_caps_the_lists_but_not_the_members() {
         "{md}"
     );
     assert!(md.contains("- +3 more in the JSON report"), "{md}");
+}
+
+/// Nine files take exactly the eight cuts the list has room for.
+#[test]
+fn a_list_that_just_fits_has_no_rest() {
+    let owned = ring(9, 0);
+    let files: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .collect();
+    let md = analyze(&files, &[], OutputFormat::Md).unwrap();
+    assert!(md.contains("all 8 together"), "{md}");
+    assert!(!md.contains("more in the JSON report"), "{md}");
+}
+
+#[rstest]
+#[case::fits(NAMES, "")]
+#[case::one_over(NAMES + 1, ", +1")]
+fn a_cut_names_a_few_declarations(#[case] count: usize, #[case] rest: &str) {
+    let calls: String = (0..count).map(|i| format!("b{i}(); ")).collect();
+    let bodies: String = (0..count)
+        .map(|i| format!("func b{i}() {{ {} }}\n", "a(); ".repeat(9)))
+        .collect();
+    let a = format!("package p\n\nfunc a() {{ {calls} }}\n");
+    let b = format!("package p\n\n{bodies}");
+    let md = analyze(&[("a.go", &a), ("b.go", &b)], &[], OutputFormat::Md).unwrap();
+    let named: Vec<String> = (0..NAMES).map(|i| format!("b{i}")).collect();
+    let line = format!("{count} reference(s) to {}{rest}\n", named.join(", "));
+    assert!(md.contains(&line), "{md}");
+}
+
+#[test]
+fn an_excluded_file_is_in_no_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source) in PACKAGE {
+        write_file(dir.path(), name, source);
+    }
+    let out = CyclesAnalyzer::new()
+        .with_granularity(CyclesGranularity::SourceFile)
+        .with_exclude_patterns(vec!["**/bill.go".to_owned()])
+        .analyze(dir.path(), OutputFormat::Json)
+        .unwrap();
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["file_count"], 3);
+    assert_eq!(report["summary"]["largest_by_calls"], 0);
 }
 
 #[test]
