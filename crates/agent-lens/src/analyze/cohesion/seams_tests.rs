@@ -228,6 +228,70 @@ fn files_that_refer_to_each_other_are_measured_as_one_cut() {
     );
 }
 
+/// However much two packages refer to each other's files, a cut comes
+/// out of one of them.
+#[test]
+fn a_cluster_stays_inside_one_package() {
+    let seams = seams(
+        &[
+            ("go.mod", "module m\n"),
+            (
+                "p/a.go",
+                "package p\n\nimport \"m/q\"\n\nfunc A() { q.B(); q.B(); q.B() }\n",
+            ),
+            ("p/rest.go", "package p\n\nfunc rest() {}\n"),
+            ("q/b.go", "package q\n\nfunc B() {}\n"),
+            ("q/rest.go", "package q\n\nfunc rest() {}\n"),
+        ],
+        &[],
+    );
+    assert!(seams.iter().all(|seam| seam["kind"] == "file"), "{seams:?}");
+}
+
+/// Everything the rest uses of a cut is one number in the table: three
+/// functions, a type, a value and a field.
+#[test]
+fn the_table_adds_up_what_the_rest_uses() {
+    let files = [
+        (
+            "a.go",
+            "package p\n\ntype T struct{ n int }\n\nconst K = 1\n\n\
+             func f1() {}\nfunc f2() {}\nfunc f3() {}\n",
+        ),
+        (
+            "b.go",
+            "package p\n\ntype U struct{ t T }\n\n\
+             func use(t *T) { f1(); f2(); f3(); t.n = K }\n",
+        ),
+    ];
+    let md = run(&files, &[], OutputFormat::Md).unwrap();
+    assert!(
+        md.contains("| `a.go` | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 6 | no |"),
+        "{md}"
+    );
+}
+
+#[rstest]
+#[case::needs_nothing("leaf.go", false, true)]
+#[case::neither("track", false, false)]
+#[case::both("charge", true, true)]
+#[case::one_type_and_one_field("Audit", false, true)]
+fn the_extract_markdown_skips_empty_sides(
+    #[case] cut: &str,
+    #[case] needs: bool,
+    #[case] used: bool,
+) {
+    let md = run(PACKAGE, &[cut], OutputFormat::Md).unwrap();
+    assert_eq!(md.contains("Needs of the rest:"), needs, "{md}");
+    assert_eq!(md.contains("Used by the rest:"), used, "{md}");
+}
+
+#[test]
+fn naming_a_declaration_twice_is_one_cut() {
+    let seam = one(PACKAGE, &["bill.go", "charge"]);
+    assert_eq!(seam["function_count"], 1);
+}
+
 #[test]
 fn a_file_alone_in_its_package_is_no_candidate() {
     assert_eq!(
@@ -368,19 +432,22 @@ fn a_name_that_picks_nothing_is_refused() {
 /// used through a value of unknown type may be.
 #[test]
 fn a_method_value_and_an_untyped_selector_are_not_lost() {
-    let seam = one(
-        &[
-            (
-                "a.go",
-                "package p\n\ntype S struct {\n\trun func()\n\tn int\n}\n\n\
+    let files = [
+        (
+            "a.go",
+            "package p\n\ntype S struct {\n\trun func()\n\tn int\n}\n\n\
                  func pick(s *S) { s.run = s.fast }\n\
                  func all(xs map[int]any) { for _, x := range xs { x.n() } }\n",
-            ),
-            ("b.go", "package p\n\nfunc (s *S) fast() { s.n++ }\n"),
-        ],
-        &["b.go"],
-    );
+        ),
+        ("b.go", "package p\n\nfunc (s *S) fast() { s.n++ }\n"),
+    ];
+    let seam = one(&files, &["b.go"]);
     assert_eq!(seam["inbound"]["functions"], json!(["S::fast"]));
     assert_eq!(seam["fields_out"][0]["name"], "S.n");
     assert_eq!(seam["fields_out"][0]["unresolved_selector_count"], 1);
+    let md = run(&files, &["b.go"], OutputFormat::Md).unwrap();
+    assert!(
+        md.contains("- `S.n`: 1 use(s) of that name on unknown types\n"),
+        "{md}"
+    );
 }
