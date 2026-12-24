@@ -80,6 +80,14 @@ Read it top-down and stop early when you can:
 3. **Spanning communities.** A cluster no declared module owns a majority of is a feature smeared across modules — the case for a new module rather than a move.
 4. **Static vs co-change partitions** (only with `--weights co-change` or `both`). NMI near 1 means imports and edit history agree on the grouping. A divergent member clusters with one set of files by its references and another by what it is edited alongside — the undeclared-contract shape `hidden-coupling` lists pair by pair.
 
+A Go package is one node in all of the above, however many files it has. `--granularity source-file` (Go, Rust) looks inside: `cycles` says which files cannot be separated and whether shared state or calls hold them together, `communities` proposes the clusters, and `coupling` names the declarations each pair of files shares.
+
+```bash
+agent-lens analyze cycles ./pkg/billing --granularity source-file --exclude-tests --format md
+agent-lens analyze cycles ./pkg/billing --granularity source-file --without server.go --format md
+agent-lens analyze communities ./pkg/billing --granularity source-file --format md
+```
+
 `--algorithm leiden` is the better partitioner on large graphs (faster, never a disconnected community, usually higher `Q`); `--resolution` above 1 splits large communities when the resolution limit has merged clusters you know are separate. Changing either changes the partition, so compare runs at the same settings.
 
 Two things to discount before acting. Only resolved references become edges, so a module whose imports the extractor cannot resolve looks under-connected to its own neighbours — check the file before believing a row with `→declared 0`. And modularity has a resolution limit: a small genuine cluster can be absorbed into a larger neighbour, which is why every community reports its size.

@@ -167,7 +167,7 @@ export const ANALYZER_GROUPS: readonly AnalyzerGroup[] = [
       {
         name: "cycles",
         summary:
-          "Function-level strongly connected components with advisory cheapest-cut break suggestions and call-line evidence.",
+          "Function-level strongly connected components with advisory cheapest-cut break suggestions and call-line evidence, or cycles between source files, over every reference and over calls alone (Go, Rust).",
       },
       {
         name: "hubs",

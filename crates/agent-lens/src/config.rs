@@ -52,6 +52,7 @@ pub use crate::analyze::cohesion::CohesionOptions;
 pub use crate::analyze::communities::CommunitiesOptions;
 pub use crate::analyze::complexity::ComplexityOptions;
 pub use crate::analyze::coupling::CouplingOptions;
+pub use crate::analyze::cycles::CyclesOptions;
 pub use crate::analyze::footprint::FootprintOptions;
 pub use crate::analyze::forwarding::ForwardingOptions;
 pub use crate::analyze::graph::GraphOptions;
@@ -163,6 +164,8 @@ pub struct Profile {
     pub ownership: Option<OwnershipOptions>,
     #[serde(default)]
     pub communities: Option<CommunitiesOptions>,
+    #[serde(default)]
+    pub cycles: Option<CyclesOptions>,
     #[serde(default)]
     pub hubs: Option<HubsOptions>,
     #[serde(default)]
@@ -817,7 +820,7 @@ since = "90.days.ago"
     #[case::unknown_tool_option(
         "[profile.web]\npath = \"web/\"\ntools = [\"similarity\"]\n\n[profile.web.similarity]\ntreshold = 0.9\n"
     )]
-    #[case::table_for_optionless_tool(
+    #[case::unknown_cycles_option(
         "[profile.web]\npath = \"web/\"\ntools = [\"cycles\"]\n\n[profile.web.cycles]\ntop = 5\n"
     )]
     #[case::unknown_top_level_key("widget = true\n")]

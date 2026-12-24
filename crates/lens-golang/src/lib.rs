@@ -23,6 +23,7 @@ mod complexity;
 mod coupling;
 mod dependence;
 mod interfaces;
+mod mentions;
 mod method_names;
 mod module_path;
 mod node_text;

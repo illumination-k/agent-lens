@@ -1379,8 +1379,8 @@ mod tests {
         let Command::Analyze(AnalyzeCommand::Cycles(args)) = cli.command else {
             panic!("expected analyze cycles");
         };
-        assert_eq!(args.paths, [PathBuf::from(".")]);
-        assert_eq!(args.format, OutputFormat::Json);
+        assert_eq!(args.common.paths, [PathBuf::from(".")]);
+        assert_eq!(args.common.format, OutputFormat::Json);
     }
 
     #[test]
@@ -1398,9 +1398,9 @@ mod tests {
         let Command::Analyze(AnalyzeCommand::Cycles(args)) = cli.command else {
             panic!("expected analyze cycles");
         };
-        assert_eq!(args.paths, [PathBuf::from("src")]);
-        assert_eq!(args.format, OutputFormat::Md);
-        assert!(args.path_filter.exclude_tests);
+        assert_eq!(args.common.paths, [PathBuf::from("src")]);
+        assert_eq!(args.common.format, OutputFormat::Md);
+        assert!(args.common.path_filter.exclude_tests);
     }
 
     #[test]

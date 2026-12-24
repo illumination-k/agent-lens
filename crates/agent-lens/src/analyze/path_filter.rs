@@ -29,6 +29,12 @@ impl AnalyzePathFilter {
         self
     }
 
+    /// Only-tests, exclude-tests and the exclude patterns, for an
+    /// analyzer that hands them on to another pass.
+    pub(super) fn parts(&self) -> (bool, bool, &[String]) {
+        (self.only_tests, self.exclude_tests, &self.exclude)
+    }
+
     pub fn compile(&self, root: &Path) -> Result<CompiledPathFilter, PathFilterError> {
         let base = if root.is_dir() {
             root.to_path_buf()

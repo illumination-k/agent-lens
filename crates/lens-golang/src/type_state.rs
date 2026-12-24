@@ -15,6 +15,7 @@ use tree_sitter::Node;
 
 use crate::call_index::{collect_imports, expression_list_children};
 use crate::cohesion::receiver_name;
+use crate::mentions::{declarations, mentions_in};
 use crate::node_text::node_str;
 use crate::parser::{GoParseError, parse_tree};
 use crate::value_types::{
@@ -33,7 +34,10 @@ pub fn extract_type_state_with_module(
     let bytes = source.as_bytes();
     let imports = collect_imports(root, bytes);
     let aliases = import_aliases(&imports);
-    let mut facts = TypeStateFacts::default();
+    let mut facts = TypeStateFacts {
+        declarations: declarations(root, bytes, module, &aliases),
+        ..TypeStateFacts::default()
+    };
     let mut cursor = root.walk();
     for decl in root.named_children(&mut cursor) {
         if decl.kind() == "type_declaration" {
@@ -176,6 +180,7 @@ fn state_function(
         accesses: visitor.accesses,
         receiver_calls: visitor.receiver_calls,
         untyped_selectors: visitor.untyped_selectors,
+        mentions: mentions_in(site.node, source, module, &scope),
     }
 }
 

@@ -193,6 +193,7 @@ fn unused_tool_option_tables(profile: &config::Profile) -> Vec<config::ToolName>
             profile.hidden_coupling.is_some(),
             config::ToolName::HiddenCoupling,
         ),
+        (profile.cycles.is_some(), config::ToolName::Cycles),
         (profile.hubs.is_some(), config::ToolName::Hubs),
         (profile.impact.is_some(), config::ToolName::Impact),
         (profile.footprint.is_some(), config::ToolName::Footprint),

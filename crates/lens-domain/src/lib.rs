@@ -209,7 +209,7 @@ pub use type_shape::{
     TypeDefKind, TypeMemberShape, TypeShape, TypeVariantShape, normalize_type_text,
 };
 pub use type_state::{
-    AccessKind, FieldAccess, FieldRole, FieldTarget, StateField, StateFunction, StateType,
-    TypeStateFacts,
+    AccessKind, Declaration, DeclarationKind, FieldAccess, FieldRole, FieldTarget, StateField,
+    StateFunction, StateType, TypeStateFacts,
 };
 pub use wrapper::{ReuseMetrics, WrapperFinding, args_pass_through_by};

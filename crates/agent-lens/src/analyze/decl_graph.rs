@@ -1,0 +1,573 @@
+//! References between the declarations of a corpus: functions, types,
+//! constants and variables.
+//!
+//! The call graph has calls only and the module graph stops at a
+//! package's edge, so neither sees what holds one wide Go package
+//! together: functions in many files using one struct's fields. This
+//! graph joins three relations over one node set — resolved calls, field
+//! uses, and every other mention of a declaration by name — and says
+//! which is which, because a tangle of calls and a tangle of shared
+//! state come apart in different ways.
+//!
+//! Go and Rust only: they are the languages whose field types are
+//! written down.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use lens_domain::DeclarationKind;
+
+use super::call_graph::model::{Resolution, ResolutionMethod};
+use super::call_graph::{CallGraph, CallGraphBuilder};
+use super::runner::FilterConfig;
+use super::type_state::{
+    FunctionId, RustPaths, StateFile, StateLang, StateScan, TypeState, join, scan_state_files,
+};
+use super::{AnalyzePathFilter, AnalyzeRoots, AnalyzerError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum NodeKind {
+    Function,
+    Type,
+    Value,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeclNode {
+    /// `module::name`, with the owner for a method.
+    pub qualified_name: String,
+    /// Index into [`DeclGraph::files`].
+    pub file: usize,
+    pub kind: NodeKind,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+/// How one declaration refers to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum RefKind {
+    /// A resolved call.
+    Call,
+    /// A read or write of a field of the target type, construction left
+    /// out.
+    Field,
+    /// Any other use of the target's name.
+    Mention,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DeclEdge {
+    pub from: usize,
+    pub to: usize,
+    pub kind: RefKind,
+    /// Call sites, distinct fields, or 1 for a mention.
+    pub count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct FileNode {
+    pub path: String,
+    pub module: String,
+}
+
+/// The graph, ordered by file and line.
+#[derive(Debug)]
+pub(super) struct DeclGraph {
+    pub files: Vec<FileNode>,
+    pub nodes: Vec<DeclNode>,
+    pub edges: Vec<DeclEdge>,
+    /// Scanned files in a language the graph does not read.
+    pub unsupported_file_count: usize,
+    /// Calls with several possible targets: edges that may be missing.
+    pub ambiguous_call_count: usize,
+    /// Calls the call graph matched by method name alone, from a file
+    /// that never names the type. Left out: `info.Size()` on a file
+    /// handle is no call of the one `Size` the corpus declares.
+    pub guessed_call_count: usize,
+    /// Selectors on values of unknown type: field uses that may be
+    /// missing.
+    pub untyped_selector_count: usize,
+}
+
+impl DeclGraph {
+    pub(super) fn build(
+        filter: &AnalyzePathFilter,
+        roots: &AnalyzeRoots,
+    ) -> Result<Self, AnalyzerError> {
+        let filter = FilterConfig::from(filter);
+        let scan = scan_state_files(&filter, roots)?;
+        if scan.files.is_empty() && scan.unsupported_file_count > 0 {
+            return Err(AnalyzerError::SourceFileLanguage {
+                root: roots.display(),
+            });
+        }
+        let calls = call_graph(&filter, roots)?;
+        Ok(Self::join(&scan, &calls))
+    }
+
+    fn join(scan: &StateScan, calls: &CallGraph) -> Self {
+        let table = NodeTable::new(&scan.files);
+        let mut edges = EdgeSet::default();
+        for ty in join(&scan.files) {
+            add_field_edges(&ty, &table, &mut edges);
+        }
+        add_mention_edges(&scan.files, &table, &mut edges);
+        let guessed_call_count = add_call_edges(calls, &table, &mut edges);
+        let functions = scan.files.iter().flat_map(|file| &file.facts.functions);
+        Self {
+            files: scan
+                .files
+                .iter()
+                .map(|file| FileNode {
+                    path: file.display_path.clone(),
+                    module: file.module.clone(),
+                })
+                .collect(),
+            nodes: table.nodes,
+            edges: edges.finish(),
+            unsupported_file_count: scan.unsupported_file_count,
+            ambiguous_call_count: calls
+                .module_summary
+                .iter()
+                .map(|module| module.calls.ambiguous_call_count)
+                .sum(),
+            guessed_call_count,
+            untyped_selector_count: functions.map(|f| f.untyped_selectors.len()).sum(),
+        }
+    }
+
+    /// The files an edge leads from and to.
+    pub(super) fn file_pair(&self, edge: &DeclEdge) -> (usize, usize) {
+        (self.nodes[edge.from].file, self.nodes[edge.to].file)
+    }
+
+    /// The node's name without its file's module.
+    pub(super) fn short_name(&self, node: usize) -> &str {
+        let node = &self.nodes[node];
+        let module = self.files[node.file].module.as_str();
+        node.qualified_name
+            .strip_prefix(module)
+            .and_then(|rest| rest.strip_prefix("::"))
+            .unwrap_or(&node.qualified_name)
+    }
+}
+
+fn call_graph(
+    filter: &FilterConfig,
+    roots: &AnalyzeRoots,
+) -> Result<Arc<CallGraph>, AnalyzerError> {
+    CallGraphBuilder::new()
+        .with_only_tests(filter.only_tests())
+        .with_exclude_tests(filter.exclude_tests())
+        .with_exclude_patterns(filter.exclude().to_vec())
+        .build(roots)
+}
+
+/// Distinct edges with their counts; a reference from a declaration to
+/// itself says nothing.
+#[derive(Default)]
+struct EdgeSet(BTreeMap<(usize, usize, RefKind), usize>);
+
+impl EdgeSet {
+    fn add(&mut self, from: usize, to: usize, kind: RefKind, count: usize) {
+        if from != to {
+            *self.0.entry((from, to, kind)).or_default() += count;
+        }
+    }
+
+    /// A call or a field use already mentions its target.
+    fn finish(self) -> Vec<DeclEdge> {
+        let implied = |from, to, kind| {
+            kind == RefKind::Mention
+                && [RefKind::Call, RefKind::Field]
+                    .iter()
+                    .any(|other| self.0.contains_key(&(from, to, *other)))
+        };
+        self.0
+            .iter()
+            .filter(|((from, to, kind), _)| !implied(*from, *to, *kind))
+            .map(|(&(from, to, kind), &count)| DeclEdge {
+                from,
+                to,
+                kind,
+                count,
+            })
+            .collect()
+    }
+}
+
+/// Every declaration as a node, with the ways to find one.
+struct NodeTable<'a> {
+    nodes: Vec<DeclNode>,
+    langs: Vec<StateLang>,
+    /// Parallel to the files: the node of each function and declaration.
+    functions: Vec<Vec<usize>>,
+    declarations: Vec<Vec<usize>>,
+    by_name: HashMap<(StateLang, &'a str), usize>,
+    by_file: HashMap<&'a str, usize>,
+    rust: RustPaths<'a>,
+}
+
+impl<'a> NodeTable<'a> {
+    fn new(files: &'a [StateFile]) -> Self {
+        let mut table = Self {
+            nodes: Vec::new(),
+            langs: files.iter().map(|file| file.lang).collect(),
+            functions: Vec::new(),
+            declarations: Vec::new(),
+            by_name: HashMap::new(),
+            by_file: HashMap::new(),
+            rust: RustPaths::default(),
+        };
+        for (index, file) in files.iter().enumerate() {
+            table.by_file.insert(&file.display_path, index);
+            let declarations = file.facts.declarations.iter().map(|decl| {
+                let kind = match decl.kind {
+                    DeclarationKind::Type => NodeKind::Type,
+                    DeclarationKind::Value => NodeKind::Value,
+                };
+                (&decl.qualified_name, kind, decl.start_line, decl.end_line)
+            });
+            let declarations = declarations
+                .map(|decl| table.push(index, file.lang, decl))
+                .collect();
+            table.declarations.push(declarations);
+            let functions = file.facts.functions.iter().map(|function| {
+                let lines = (function.start_line, function.end_line);
+                (
+                    &function.qualified_name,
+                    NodeKind::Function,
+                    lines.0,
+                    lines.1,
+                )
+            });
+            let functions = functions
+                .map(|function| table.push(index, file.lang, function))
+                .collect();
+            table.functions.push(functions);
+        }
+        table
+    }
+
+    /// Declarations of one name (two build-tagged Go files, two trait
+    /// impls of a method) are nodes of their own; the name leads to the
+    /// first.
+    fn push(
+        &mut self,
+        file: usize,
+        lang: StateLang,
+        (name, kind, start_line, end_line): (&'a String, NodeKind, usize, usize),
+    ) -> usize {
+        let node = self.nodes.len();
+        self.nodes.push(DeclNode {
+            qualified_name: name.clone(),
+            file,
+            kind,
+            start_line,
+            end_line,
+        });
+        self.by_name.entry((lang, name)).or_insert(node);
+        if lang == StateLang::Rust {
+            self.rust.add(name);
+        }
+        node
+    }
+
+    /// The type a method belongs to, as far as its name tells.
+    fn owner(&self, method: usize) -> Option<usize> {
+        let node = &self.nodes[method];
+        let (owner, _) = node.qualified_name.rsplit_once("::")?;
+        self.named(self.langs[node.file], owner)
+    }
+
+    fn function(&self, (file, function): FunctionId) -> usize {
+        self.functions[file][function]
+    }
+
+    /// The node a mentioned path names. A Rust path can go one segment
+    /// further, to a variant or an associated item.
+    fn named(&self, lang: StateLang, path: &str) -> Option<usize> {
+        let find = |name: &str| self.by_name.get(&(lang, name)).copied();
+        match lang {
+            StateLang::Go => std::iter::once(path)
+                .chain(path.match_indices("::").map(|(at, _)| &path[at + 2..]))
+                .filter(|suffix| suffix.contains("::"))
+                .find_map(find),
+            StateLang::Rust => {
+                let owner = path.rsplit_once("::").map(|(owner, _)| owner);
+                let known = self.rust.named(path);
+                known.or_else(|| self.rust.named(owner?)).and_then(find)
+            }
+        }
+    }
+
+    /// The declaration a call graph node stands for: the function of its
+    /// name closest to its line, or whatever declaration its line is in
+    /// (a trait's default method).
+    fn called(&self, file: &str, name: &str, line: usize) -> Option<usize> {
+        let file = *self.by_file.get(file)?;
+        let named = self.functions[file]
+            .iter()
+            .copied()
+            .filter(|&node| self.nodes[node].qualified_name == name)
+            .min_by_key(|&node| self.nodes[node].start_line.abs_diff(line));
+        named.or_else(|| {
+            let within = |&&node: &&usize| {
+                let node = &self.nodes[node];
+                (node.start_line..=node.end_line).contains(&line)
+            };
+            self.declarations[file].iter().find(within).copied()
+        })
+    }
+}
+
+fn add_field_edges(ty: &TypeState<'_>, table: &NodeTable<'_>, edges: &mut EdgeSet) {
+    let target = table.declarations[ty.file].iter().copied().find(|&node| {
+        let node = &table.nodes[node];
+        node.qualified_name == ty.decl.qualified_name && node.start_line == ty.decl.start_line
+    });
+    let Some(target) = target else {
+        return;
+    };
+    for usage in &ty.usage {
+        for (&id, _) in usage.iter().filter(|(_, usage)| usage.uses_state()) {
+            edges.add(table.function(id), target, RefKind::Field, 1);
+        }
+    }
+}
+
+/// Add the resolved calls and return how many call sites were left out
+/// as guesses: matched by name, in a file with no other sign of the
+/// target. Every other edge has to be in `edges` already.
+fn add_call_edges(calls: &CallGraph, table: &NodeTable<'_>, edges: &mut EdgeSet) -> usize {
+    let mut guessed = 0;
+    let named: HashSet<(usize, usize)> = edges
+        .0
+        .keys()
+        .map(|&(from, to, _)| (table.nodes[from].file, to))
+        .collect();
+    let is_guess = |from: usize, to: usize| {
+        let (from, to_file) = (table.nodes[from].file, table.nodes[to].file);
+        let shows = |target: usize| named.contains(&(from, target));
+        from != to_file && !shows(to) && !table.owner(to).is_some_and(shows)
+    };
+    let nodes: HashMap<&str, usize> = calls
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let declared = table.called(&node.file, &node.qualified_name, node.start_line)?;
+            Some((node.id.as_str(), declared))
+        })
+        .collect();
+    let node = |id: &Option<String>| nodes.get(id.as_deref()?).copied();
+    for edge in &calls.edges {
+        if edge.resolution == Resolution::Resolved
+            && let (Some(from), Some(to)) = (node(&edge.from), node(&edge.to))
+        {
+            let by_name = edge
+                .resolution_method
+                .is_some_and(ResolutionMethod::is_name_fallback);
+            if by_name && is_guess(from, to) {
+                guessed += edge.call_count;
+            } else {
+                edges.add(from, to, RefKind::Call, edge.call_count);
+            }
+        }
+    }
+    guessed
+}
+
+fn add_mention_edges(files: &[StateFile], table: &NodeTable<'_>, edges: &mut EdgeSet) {
+    for (index, file) in files.iter().enumerate() {
+        let functions = file.facts.functions.iter().map(|f| &f.mentions);
+        let declarations = file.facts.declarations.iter().map(|d| &d.mentions);
+        let functions = table.functions[index].iter().zip(functions);
+        let declarations = table.declarations[index].iter().zip(declarations);
+        for (&from, mentions) in functions.chain(declarations) {
+            for to in mentions
+                .iter()
+                .filter_map(|path| table.named(file.lang, path))
+            {
+                // Two paths can lead to one target; that is one mention.
+                edges.0.entry((from, to, RefKind::Mention)).or_insert(1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::test_support::write_file;
+
+    /// `file:from -> file:to kind count` for every edge.
+    fn edges(files: &[(&str, &str)]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, source) in files {
+            write_file(dir.path(), name, source);
+        }
+        let graph = DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into()).unwrap();
+        let name = |node: usize| {
+            let file = &graph.files[graph.nodes[node].file].path;
+            format!("{file}:{}", graph.short_name(node))
+        };
+        let mut edges: Vec<String> = graph
+            .edges
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} -> {} {:?} {}",
+                    name(e.from),
+                    name(e.to),
+                    e.kind,
+                    e.count
+                )
+            })
+            .collect();
+        edges.sort();
+        edges
+    }
+
+    #[test]
+    fn go_declarations_refer_to_each_other_by_kind() {
+        assert_eq!(
+            edges(&[
+                (
+                    "a/s.go",
+                    "package a\n\ntype S struct {\n\tx, y int\n\tp *P\n}\nconst Max = 3\nvar pick = low\n",
+                ),
+                (
+                    "a/m.go",
+                    "package a\n\ntype P struct{ n int }\n\
+                     func (s *S) Sum() int { return s.x + s.y + low() + low() }\n\
+                     func low() int { return Max }\n\
+                     func New() *S { return &S{x: 1} }\n",
+                ),
+                (
+                    "b/u.go",
+                    "package b\n\nimport \"example.com/m/a\"\n\n\
+                     func Use(s *a.S) int { return a.Max + s.Sum() }\n",
+                ),
+            ]),
+            [
+                "a/m.go:New -> a/s.go:S Mention 1",
+                "a/m.go:S::Sum -> a/m.go:low Call 2",
+                "a/m.go:S::Sum -> a/s.go:S Field 2",
+                "a/m.go:low -> a/s.go:Max Mention 1",
+                "a/s.go:S -> a/m.go:P Mention 1",
+                "a/s.go:pick -> a/m.go:low Mention 1",
+                "b/u.go:Use -> a/m.go:S::Sum Call 1",
+                "b/u.go:Use -> a/s.go:Max Mention 1",
+                "b/u.go:Use -> a/s.go:S Mention 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_items_refer_to_each_other_by_kind() {
+        assert_eq!(
+            edges(&[
+                ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+                (
+                    "src/lib.rs",
+                    "mod ops;\npub use ops::Kind;\npub struct S { a: u32 }\n\
+                     pub trait T { fn go(&self) { ops::run(); } }\n\
+                     impl T for S { fn go(&self) { self.a; } }\n\
+                     fn table() { [ops::run]; Kind::A; }\n",
+                ),
+                (
+                    "src/ops.rs",
+                    "pub enum Kind { A }\npub fn run() { crate::Kind::A; }\n",
+                ),
+            ]),
+            [
+                "src/lib.rs:S::go -> src/lib.rs:S Field 1",
+                "src/lib.rs:S::go -> src/lib.rs:T Mention 1",
+                "src/lib.rs:T -> src/ops.rs:run Call 1",
+                "src/lib.rs:table -> src/ops.rs:Kind Mention 1",
+                "src/lib.rs:table -> src/ops.rs:run Mention 1",
+                "src/ops.rs:run -> src/ops.rs:Kind Mention 1",
+            ]
+        );
+    }
+
+    /// `Size` is declared once, so the call graph takes every `.Size()`
+    /// for it. Only a file that names the type has reason to.
+    #[test]
+    fn a_call_matched_by_name_needs_the_type_named_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, source) in [
+            (
+                "t.go",
+                "type T struct{}\n\nfunc (t *T) Size() int { return 0 }",
+            ),
+            ("with.go", "var all []T\n\nfunc with() { all[0].Size() }"),
+            (
+                "without.go",
+                "func without() { info().Size(); info().Size() }",
+            ),
+        ] {
+            write_file(dir.path(), name, &format!("package a\n\n{source}\n"));
+        }
+        let graph = DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into()).unwrap();
+        let callers: Vec<&str> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == RefKind::Call)
+            .map(|edge| graph.short_name(edge.from))
+            .collect();
+        assert_eq!(callers, ["with"]);
+        assert_eq!(graph.guessed_call_count, 2);
+    }
+
+    /// Two impls of one method share a name but not their callers' lines.
+    #[test]
+    fn same_named_methods_keep_their_own_edges() {
+        let edges = edges(&[(
+            "lib.rs",
+            "struct S; fn one() {} fn two() {}\ntrait A {} trait B {}\n\
+             impl A for S { fn go(&self) { one(); } }\n\n\n\
+             impl B for S { fn go(&self) { two(); } }\n",
+        )]);
+        let to = |trait_name: &str| format!("lib.rs:S::go -> lib.rs:{trait_name} Mention 1");
+        assert!(
+            edges.contains(&to("A")) && edges.contains(&to("B")),
+            "{edges:?}"
+        );
+        let calls = edges.iter().filter(|e| e.contains("Call")).count();
+        assert_eq!(calls, 2, "{edges:?}");
+    }
+
+    #[rstest]
+    #[case::untyped("a.go", "package a\nfunc f(xs []T) { for _, x := range xs { _ = x.a } }\n", (0, 1))]
+    #[case::ambiguous(
+        "a.go",
+        "package a\ntype P struct{}\ntype Q struct{}\nfunc (p P) go1() {}\nfunc (q Q) go1() {}\n\
+         func f(xs []P) { for _, x := range xs { x.go1() } }\n",
+        (1, 1)
+    )]
+    fn what_the_graph_cannot_see_is_counted(
+        #[case] name: &str,
+        #[case] source: &str,
+        #[case] expected: (usize, usize),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), name, source);
+        let graph = DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into()).unwrap();
+        let counted = (graph.ambiguous_call_count, graph.untyped_selector_count);
+        assert_eq!(counted, expected);
+    }
+
+    #[test]
+    fn unread_languages_are_counted_beside_others_and_refused_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "x.py", "x = 1\n");
+        let build = || DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into());
+        let err = build().unwrap_err();
+        assert!(matches!(err, AnalyzerError::SourceFileLanguage { .. }));
+        write_file(dir.path(), "a.go", "package a\n");
+        assert_eq!(build().unwrap().unsupported_file_count, 1);
+    }
+}

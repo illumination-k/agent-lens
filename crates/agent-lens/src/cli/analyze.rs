@@ -15,10 +15,10 @@ use agent_lens::config::{self, ConfigError};
 use super::args::{
     AnalyzeChangeEntropyArgs, AnalyzeCoChangeArgs, AnalyzeCohesionArgs, AnalyzeCommand,
     AnalyzeCommonArgs, AnalyzeCommunitiesArgs, AnalyzeComplexityArgs, AnalyzeCouplingArgs,
-    AnalyzeFootprintArgs, AnalyzeForwardingArgs, AnalyzeGraphArgs, AnalyzeHiddenCouplingArgs,
-    AnalyzeHotspotArgs, AnalyzeHubsArgs, AnalyzeImpactArgs, AnalyzeLayersArgs,
-    AnalyzeNarrowableArgs, AnalyzeOwnershipArgs, AnalyzePathArgs, AnalyzeReachArgs,
-    AnalyzeRiskArgs, AnalyzeRootArgs, AnalyzeSearchArgs, AnalyzeSimilarityArgs,
+    AnalyzeCyclesArgs, AnalyzeFootprintArgs, AnalyzeForwardingArgs, AnalyzeGraphArgs,
+    AnalyzeHiddenCouplingArgs, AnalyzeHotspotArgs, AnalyzeHubsArgs, AnalyzeImpactArgs,
+    AnalyzeLayersArgs, AnalyzeNarrowableArgs, AnalyzeOwnershipArgs, AnalyzePathArgs,
+    AnalyzeReachArgs, AnalyzeRiskArgs, AnalyzeRootArgs, AnalyzeSearchArgs, AnalyzeSimilarityArgs,
 };
 use super::output::write_stdout_line;
 
@@ -165,7 +165,10 @@ pub(super) fn build_analyze_command(
             opts: profile.graph.clone().unwrap_or_default(),
         }),
         // Analyzers with no options beyond the shared path/format args.
-        config::ToolName::Cycles => AnalyzeCommand::Cycles(common),
+        config::ToolName::Cycles => AnalyzeCommand::Cycles(AnalyzeCyclesArgs {
+            common,
+            opts: profile.cycles.clone().unwrap_or_default(),
+        }),
     })
 }
 
@@ -241,8 +244,8 @@ impl_with_analyze_path_args!(
 /// Every arm has the same shape — take the options group, take the
 /// shared path filter, run — and differs only in which analyzer and
 /// which constructor. Spelling that out eighteen times made the one
-/// interesting line per analyzer (`with_options` vs `from_options` vs
-/// no options at all) invisible; here the groups *are* the structure,
+/// interesting line per analyzer (`with_options` vs `from_options`)
+/// invisible; here the groups *are* the structure,
 /// and adding an analyzer is a single line in one of them.
 ///
 /// `into_parts` is what makes the multi-root and single-root families
@@ -257,8 +260,6 @@ macro_rules! dispatch_analyze {
         // Analyzers whose options carry required fields, so the options
         // group *is* the constructor.
         from_options { $($fo_variant:ident => $fo_analyzer:ty),* $(,)? }
-        // Analyzers with no flags beyond the shared path/format args.
-        no_options { $($no_variant:ident => $no_analyzer:ty),* $(,)? }
     ) => {
         match $cmd {
             $(
@@ -274,14 +275,6 @@ macro_rules! dispatch_analyze {
                 AnalyzeCommand::$fo_variant(args) => {
                     let (target, format, path_filter) = args.common.into_parts();
                     <$fo_analyzer>::from_options(args.opts)
-                        .with_analyze_path_args(path_filter)
-                        .analyze(target, format)?
-                }
-            )*
-            $(
-                AnalyzeCommand::$no_variant(args) => {
-                    let (target, format, path_filter) = args.into_parts();
-                    <$no_analyzer>::new()
                         .with_analyze_path_args(path_filter)
                         .analyze(target, format)?
                 }
@@ -304,6 +297,7 @@ impl AnalyzeCommand {
                 Communities => CommunitiesAnalyzer,
                 Complexity => ComplexityAnalyzer,
                 Coupling => CouplingAnalyzer,
+                Cycles => CyclesAnalyzer,
                 HiddenCoupling => HiddenCouplingAnalyzer,
                 Hotspot => HotspotAnalyzer,
                 Hubs => HubsAnalyzer,
@@ -320,9 +314,6 @@ impl AnalyzeCommand {
             }
             from_options {
                 Search => SearchAnalyzer,
-            }
-            no_options {
-                Cycles => CyclesAnalyzer,
             }
         })
     }

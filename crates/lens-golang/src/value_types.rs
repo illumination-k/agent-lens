@@ -692,6 +692,14 @@ impl<'a> TypeScope<'a> {
         })
     }
 
+    /// Whether `name` is bound by neither the function nor an import, so
+    /// it can only be a package-level or a predeclared one.
+    pub(crate) fn is_free(&self, name: &str) -> bool {
+        !self.locals.contains_key(name)
+            && !self.aliases.contains_key(name)
+            && !self.type_params.contains(name)
+    }
+
     /// The imported module a bare operand names, when it is a namespace
     /// alias the scope does not shadow.
     pub(crate) fn alias_operand(&self, operand: Node<'_>) -> Option<&'a str> {

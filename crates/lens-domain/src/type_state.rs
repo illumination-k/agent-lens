@@ -90,6 +90,31 @@ pub struct StateFunction {
     /// Field names selected on a value whose type the file does not
     /// spell out.
     pub untyped_selectors: Vec<String>,
+    /// Paths the function names, itself and its locals left out: types,
+    /// constants, functions. Sorted; most lead outside the corpus.
+    pub mentions: Vec<String>,
+}
+
+/// What a [`Declaration`] introduces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeclarationKind {
+    /// A struct, enum, interface, trait or alias.
+    Type,
+    /// A constant or a variable.
+    Value,
+}
+
+/// One declaration at module scope that is no function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
+    pub qualified_name: String,
+    pub kind: DeclarationKind,
+    /// 1-based inclusive line range.
+    pub start_line: usize,
+    pub end_line: usize,
+    pub is_test: bool,
+    /// As [`StateFunction::mentions`].
+    pub mentions: Vec<String>,
 }
 
 /// Every struct and function of one file.
@@ -97,4 +122,5 @@ pub struct StateFunction {
 pub struct TypeStateFacts {
     pub types: Vec<StateType>,
     pub functions: Vec<StateFunction>,
+    pub declarations: Vec<Declaration>,
 }

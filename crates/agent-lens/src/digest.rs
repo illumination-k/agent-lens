@@ -1426,6 +1426,13 @@ fn cycles(report: &Value) -> Extraction {
                 return None;
             }
             let largest = u64_of(summary, "largest").unwrap_or(0);
+            if report.get("granularity").and_then(Value::as_str) == Some("source-file") {
+                let by_calls = u64_of(summary, "largest_by_calls").unwrap_or(0);
+                return Some(format!(
+                    "{} (largest {largest} files, {by_calls} by calls alone)",
+                    counted(count, "file cycle", "file cycles"),
+                ));
+            }
             Some(format!(
                 "{} (largest {largest} functions)",
                 counted(count, "call cycle", "call cycles"),
@@ -2079,6 +2086,18 @@ mod tests {
         assert_eq!(
             extraction.corpus,
             ["1 co-changing pair with no static edge; strongest a.rs <-> b.rs (8 co-changes)"],
+        );
+    }
+
+    #[test]
+    fn file_cycles_report_both_sizes() {
+        let report = json!({
+            "granularity": "source-file",
+            "summary": { "scc_count": 1, "largest": 24, "largest_by_calls": 5 },
+        });
+        assert_eq!(
+            cycles(&report).corpus,
+            ["1 file cycle (largest 24 files, 5 by calls alone)"],
         );
     }
 

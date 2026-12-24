@@ -5,7 +5,9 @@
 //! [`ValueTypeHint`]. This pass resolves those hints against every
 //! declaration of the corpus and hands back one [`TypeState`] per struct.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use lens_domain::{
     AccessKind, FieldTarget, MethodCohesion, StateFunction, StateType, TypeStateFacts,
@@ -13,7 +15,14 @@ use lens_domain::{
 };
 use lens_golang::GoTypeFacts;
 
-use super::super::call_graph::go_types::GoTypeIndex;
+use super::call_graph::go_types::GoTypeIndex;
+use super::call_graph::module_path::module_path_for;
+use super::cargo_meta::CrateNameCache;
+use super::runner::FilterConfig;
+use super::{
+    AnalyzeRoots, AnalyzerError, SourceFile, SourceLang, changed_line_ranges, overlaps_any,
+    read_source,
+};
 
 /// The two languages whose types can spread their methods over files and
 /// whose field types are written down.
@@ -35,6 +44,100 @@ pub(super) struct StateFile {
     /// gate, or `true` when there is none.
     pub types_changed: Vec<bool>,
     pub functions_changed: Vec<bool>,
+}
+
+/// Every file of a corpus with its facts.
+pub(super) struct StateScan {
+    pub files: Vec<StateFile>,
+    pub scanned_file_count: usize,
+    /// Scanned files in a language without these facts.
+    pub unsupported_file_count: usize,
+}
+
+pub(super) fn scan_state_files(
+    filter: &FilterConfig,
+    roots: &AnalyzeRoots,
+) -> Result<StateScan, AnalyzerError> {
+    let tests = filter.path_filter().compile(roots.base())?;
+    let crates = Mutex::new(CrateNameCache::new());
+    let scan = filter.collect_per_file(roots, |file| {
+        // Under `--only-tests` the test code is the subject, so it is
+        // not set apart.
+        let path_is_test = tests.is_test_path(&file.path);
+        scan_file(filter, roots.base(), file, path_is_test, &crates).map(Some)
+    })?;
+    let parsed = scan.reports.len();
+    let files: Vec<StateFile> = scan.reports.into_iter().flatten().collect();
+    Ok(StateScan {
+        unsupported_file_count: parsed - files.len(),
+        scanned_file_count: scan.scanned_file_count,
+        files,
+    })
+}
+
+/// Facts of one file, or `None` for a language without them.
+fn scan_file(
+    filter: &FilterConfig,
+    root: &Path,
+    file: &SourceFile,
+    path_is_test: bool,
+    crates: &Mutex<CrateNameCache>,
+) -> Result<Option<StateFile>, AnalyzerError> {
+    let (lang, source) = read_source(&file.path)?;
+    let state_lang = match lang {
+        SourceLang::Go => StateLang::Go,
+        SourceLang::Rust => StateLang::Rust,
+        SourceLang::Python | SourceLang::TypeScript(_) | SourceLang::Quint => return Ok(None),
+    };
+    let crate_info = (state_lang == StateLang::Rust).then(|| {
+        let mut cache = crates.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.lookup(&file.path)
+    });
+    let module = module_path_for(root, file, lang, crate_info.as_ref(), &source);
+    let (mut facts, go_facts) = match state_lang {
+        StateLang::Go => lens_golang::extract_type_state_with_module(&source, &module)
+            .map(|(facts, go)| (facts, Some(go)))
+            .map_err(|error| AnalyzerError::Parse(Box::new(error)))?,
+        StateLang::Rust => lens_rust::extract_type_state_with_module(&source, &module)
+            .map(|facts| (facts, None))
+            .map_err(|error| AnalyzerError::Parse(Box::new(error)))?,
+    };
+    let is_test = |own: bool| !filter.only_tests() && (own || path_is_test);
+    for ty in &mut facts.types {
+        ty.is_test = is_test(ty.is_test);
+    }
+    for function in &mut facts.functions {
+        function.is_test = is_test(function.is_test);
+    }
+    for declaration in &mut facts.declarations {
+        declaration.is_test = is_test(declaration.is_test);
+    }
+    if filter.exclude_tests() {
+        facts.functions.retain(|function| !function.is_test);
+        facts
+            .declarations
+            .retain(|declaration| !declaration.is_test);
+    }
+    let gate = filter.diff_scope();
+    let ranges = changed_line_ranges(&file.path, gate);
+    let changed = |start, end| !gate.is_enabled() || overlaps_any(start, end, &ranges);
+    Ok(Some(StateFile {
+        display_path: file.display_path.clone(),
+        module,
+        lang: state_lang,
+        types_changed: facts
+            .types
+            .iter()
+            .map(|ty| changed(ty.start_line, ty.end_line))
+            .collect(),
+        functions_changed: facts
+            .functions
+            .iter()
+            .map(|function| changed(function.start_line, function.end_line))
+            .collect(),
+        facts,
+        go_facts,
+    }))
 }
 
 /// How a function uses one field.
@@ -283,14 +386,54 @@ fn crate_of(path: &str) -> &str {
     path.split("::").next().unwrap_or(path)
 }
 
-/// Rust declarations by absolute path. A path can also name a type
-/// through a re-export or a glob, so one that names no declaration falls
-/// back to the crate's type of that name when there is only one, or only
-/// one in an enclosing module.
+/// Rust items by absolute path. A path can also name an item through a
+/// re-export or a glob, so one that names no declaration falls back to
+/// the crate's item of that name when there is only one, or only one in
+/// an enclosing module.
+#[derive(Default)]
+pub(super) struct RustPaths<'a> {
+    known: HashSet<&'a str>,
+    by_name: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> RustPaths<'a> {
+    pub(super) fn add(&mut self, path: &'a str) {
+        if self.known.insert(path) {
+            let names = self.by_name.entry(last_segment(path));
+            names.or_default().push(path);
+        }
+    }
+
+    pub(super) fn named(&self, path: &str) -> Option<&'a str> {
+        if let Some(path) = self.known.get(path) {
+            return Some(path);
+        }
+        let krate = crate_of(path);
+        let candidates: Vec<&'a str> = self
+            .by_name
+            .get(last_segment(path))?
+            .iter()
+            .copied()
+            .filter(|candidate| crate_of(candidate) == krate)
+            .collect();
+        if let [only] = candidates[..] {
+            return Some(only);
+        }
+        candidates
+            .into_iter()
+            .filter(|candidate| {
+                candidate
+                    .rsplit_once("::")
+                    .is_some_and(|(module, _)| path.starts_with(&format!("{module}::")))
+            })
+            .max_by_key(|candidate| candidate.len())
+    }
+}
+
 #[derive(Default)]
 struct RustTypeIndex<'a> {
     types: HashMap<&'a str, &'a StateType>,
-    by_name: HashMap<&'a str, Vec<&'a str>>,
+    paths: RustPaths<'a>,
     results: HashMap<&'a str, &'a ValueTypeHint>,
 }
 
@@ -299,10 +442,7 @@ impl<'a> RustTypeIndex<'a> {
         for ty in &facts.types {
             let path = ty.qualified_name.as_str();
             self.types.insert(path, ty);
-            self.by_name
-                .entry(last_segment(path))
-                .or_default()
-                .push(path);
+            self.paths.add(path);
         }
         for function in &facts.functions {
             if let Some(result) = &function.result {
@@ -313,11 +453,11 @@ impl<'a> RustTypeIndex<'a> {
 
     fn type_of(&self, hint: &ValueTypeHint) -> Option<&'a str> {
         match hint {
-            ValueTypeHint::Named(path) => self.named(path),
+            ValueTypeHint::Named(path) => self.paths.named(path),
             // A call of a tuple struct's name builds the struct.
             ValueTypeHint::CallResult { callee, .. } => {
                 let result = self.result(callee);
-                result.or_else(|| self.named(callee))
+                result.or_else(|| self.paths.named(callee))
             }
             ValueTypeHint::MethodResult {
                 receiver, method, ..
@@ -341,33 +481,8 @@ impl<'a> RustTypeIndex<'a> {
             return self.type_of(result);
         }
         let (owner, name) = callee.rsplit_once("::")?;
-        let owner = self.named(owner)?;
+        let owner = self.paths.named(owner)?;
         self.type_of(self.results.get(format!("{owner}::{name}").as_str())?)
-    }
-
-    fn named(&self, path: &str) -> Option<&'a str> {
-        if let Some((path, _)) = self.types.get_key_value(path) {
-            return Some(path);
-        }
-        let krate = crate_of(path);
-        let candidates: Vec<&'a str> = self
-            .by_name
-            .get(last_segment(path))?
-            .iter()
-            .copied()
-            .filter(|candidate| crate_of(candidate) == krate)
-            .collect();
-        if let [only] = candidates[..] {
-            return Some(only);
-        }
-        candidates
-            .into_iter()
-            .filter(|candidate| {
-                candidate
-                    .rsplit_once("::")
-                    .is_some_and(|(module, _)| path.starts_with(&format!("{module}::")))
-            })
-            .max_by_key(|candidate| candidate.len())
     }
 }
 

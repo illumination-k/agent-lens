@@ -263,6 +263,11 @@ impl CallGraphBuilder {
         self
     }
 
+    /// The filter as configured.
+    pub(crate) fn path_filter(&self) -> &AnalyzePathFilter {
+        &self.path_filter
+    }
+
     /// File-collection variant of the path filter: with `--only-tests`
     /// the path-level test filter is disabled here so non-test files
     /// containing test functions are still scanned, and the test

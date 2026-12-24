@@ -12,7 +12,8 @@ mod support;
 use agent_lens::analyze::communities::Algorithm;
 use agent_lens::analyze::{
     CohesionAnalyzer, CommunitiesAnalyzer, ComplexityAnalyzer, CouplingAnalyzer, CyclesAnalyzer,
-    DelegationAnalyzer, HubsAnalyzer, LayersAnalyzer, OutputFormat, WrapperAnalyzer,
+    CyclesGranularity, DelegationAnalyzer, HubsAnalyzer, LayersAnalyzer, OutputFormat,
+    WrapperAnalyzer,
 };
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
@@ -68,6 +69,7 @@ fn bench_rust_analyzers(c: &mut Criterion) {
 
 fn bench_language_adapters(c: &mut Criterion) {
     let go = support::corpus(|root| support::write_go_module_corpus(root, 32, 32));
+    let rust = support::corpus(|root| support::write_rust_crate_corpus(root, 32, 32));
     let ts = support::corpus(|root| support::write_ts_corpus(root, 32, 32));
     let py = support::corpus(|root| support::write_py_corpus(root, 32, 32));
     let complexity = ComplexityAnalyzer::new();
@@ -85,6 +87,15 @@ fn bench_language_adapters(c: &mut Criterion) {
     group.bench_function("coupling/go", |b| {
         b.iter(|| support::consume(coupling.analyze(go.path(), JSON)));
     });
+    // The declaration graph: field uses, calls and mentions joined.
+    let files = CyclesAnalyzer::new().with_granularity(CyclesGranularity::SourceFile);
+    for (lang, dir) in [("go", &go), ("rust", &rust)] {
+        group.bench_with_input(
+            BenchmarkId::new("cycles_source_file", lang),
+            dir,
+            |b, dir| b.iter(|| support::consume(files.analyze(dir.path(), JSON))),
+        );
+    }
     group.finish();
 }
 

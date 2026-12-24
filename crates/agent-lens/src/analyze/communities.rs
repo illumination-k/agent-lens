@@ -94,7 +94,7 @@ use serde::Serialize;
 use super::format::render_overflow;
 use super::history::churn::ChurnScope;
 use super::history::error_from::impl_from_churn_error;
-use super::module_graph::{ModuleGraph, build_graph};
+use super::module_graph::{ModuleGraph, build_graph, build_source_file_graph};
 use super::module_label::ModuleLabeler;
 use super::{AnalyzePathFilter, AnalyzeRoots, CrateAnalyzerError, OutputFormat, PathFilterError};
 
@@ -135,6 +135,10 @@ pub enum Granularity {
     /// Answers whether a subtree is filed under the right parent, and
     /// degenerates to a single declared group on a flat tree.
     Module,
+    /// One member per source file, joined by the declarations they use
+    /// of each other, with the file's directory as the declared group.
+    /// The view inside one Go package. Go and Rust only.
+    SourceFile,
 }
 
 impl Granularity {
@@ -142,6 +146,7 @@ impl Granularity {
         match self {
             Self::File => "file",
             Self::Module => "module",
+            Self::SourceFile => "source-file",
         }
     }
 }
@@ -257,7 +262,8 @@ pub struct CommunitiesOptions {
     #[arg(long)]
     pub top: Option<usize>,
     /// What a community member is: one module-graph node (`file`), or
-    /// the containing module those nodes collapse into (`module`).
+    /// the containing module those nodes collapse into (`module`), or
+    /// one source file, inside a Go package too (`source-file`).
     #[arg(long, value_enum, default_value_t = Granularity::File)]
     pub granularity: Granularity,
     /// Smallest community that gets reported. Below this a community is
@@ -461,7 +467,10 @@ impl CommunitiesAnalyzer {
     ) -> Result<String, CommunitiesError> {
         self.validate()?;
         let path = path.as_ref();
-        let mut graph = build_graph(path, &self.path_filter).map_err(CommunitiesError::Graph)?;
+        let mut graph = match self.granularity {
+            Granularity::SourceFile => build_source_file_graph(path, &self.path_filter),
+            Granularity::File | Granularity::Module => build_graph(path, &self.path_filter),
+        }?;
         let filter = self.path_filter.compile(&graph.root)?;
         graph.modules.retain(|m| filter.includes_path(&m.file));
         let kept: BTreeSet<&ModulePath> = graph.modules.iter().map(|m| &m.path).collect();
@@ -736,7 +745,7 @@ impl Membership {
     fn of(&self, path: &ModulePath) -> ModulePath {
         let file = self.file_of.get(path).unwrap_or(path);
         match self.granularity {
-            Granularity::File => file.clone(),
+            Granularity::File | Granularity::SourceFile => file.clone(),
             Granularity::Module => self.container(file),
         }
     }
@@ -746,7 +755,7 @@ impl Membership {
     /// member already *is* a container).
     fn declared(&self, member: &ModulePath) -> ModulePath {
         match self.granularity {
-            Granularity::File => self.container(member),
+            Granularity::File | Granularity::SourceFile => self.container(member),
             Granularity::Module => member.parent().unwrap_or_else(|| member.clone()),
         }
     }
@@ -2192,5 +2201,47 @@ mod tests {
         let ab = out.iter().find(|e| e.b == "b").map(|e| e.weight);
         assert_eq!(ab, Some(0.0), "got {out:?}");
         assert!((total(&out) - 1.0).abs() < 1e-12, "got {out:?}");
+    }
+
+    /// Two halves of one Go package that share nothing, one node of the
+    /// package graph.
+    #[test]
+    fn source_file_granularity_clusters_inside_a_go_package() {
+        let dir = tempfile::tempdir().unwrap();
+        for half in ["a", "b"] {
+            for (file, source) in [
+                ("type", format!("type {half}S struct{{ x int }}\n")),
+                (
+                    "get",
+                    format!("func (s *{half}S) get() int {{ return s.x }}\n"),
+                ),
+                (
+                    "set",
+                    format!("func (s *{half}S) set() {{ s.x = s.get() }}\n"),
+                ),
+            ] {
+                let path = format!("pkg/{half}_{file}.go");
+                write_file(dir.path(), &path, &format!("package pkg\n\n{source}"));
+            }
+        }
+        let json = CommunitiesAnalyzer::new()
+            .with_granularity(Granularity::SourceFile)
+            .analyze(dir.path(), OutputFormat::Json)
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(report["granularity"], "source-file");
+        let members: Vec<&serde_json::Value> = report["communities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|community| &community["members"])
+            .collect();
+        assert_eq!(
+            serde_json::json!(members),
+            serde_json::json!([
+                ["pkg/a_get.go", "pkg/a_set.go", "pkg/a_type.go"],
+                ["pkg/b_get.go", "pkg/b_set.go", "pkg/b_type.go"],
+            ])
+        );
     }
 }

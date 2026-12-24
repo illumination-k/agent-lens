@@ -23,9 +23,16 @@
 //! mutual recursion (parsers, tree walkers) — are ranked below
 //! cross-file ones.
 //!
+//! `--granularity source-file` asks the same of files, inside one Go
+//! package too. See [`source_files`].
+//!
 //! # Schema history
 //!
 //! * `schema_version: 1` — initial shape.
+
+mod source_files;
+#[cfg(test)]
+mod source_files_tests;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -34,15 +41,46 @@ use serde::Serialize;
 
 use super::call_graph::model::Resolution;
 use super::call_graph::{CallGraph, CallGraphBuilder, delegate_call_graph_builders};
-use super::runner::render_graph_report;
+use super::decl_graph::DeclGraph;
+use super::jsonl::UnsupportedFormat;
+use super::options::analyzer_options;
+use super::runner::{render_graph_report, render_report};
 use super::{AnalyzeRoots, AnalyzerError, OutputFormat};
 use lens_domain::graph_algo::{WeightedEdge, condense, greedy_feedback_arcs};
 
 const SCHEMA_VERSION: u32 = 1;
 
+analyzer_options! {
+    /// `analyze cycles` flags, and the `[profile.<name>.cycles]` table.
+    pub struct CyclesOptions {
+        /// What a member of a cycle is: one function (`function`), or one
+        /// source file (`source-file`). Files are read twice, over every
+        /// reference and over calls alone. Go and Rust only.
+        #[arg(long, value_enum, default_value_t = CyclesGranularity::Function)]
+        pub granularity: CyclesGranularity,
+        /// What if this were gone: a file, a declaration, or `A->B` for
+        /// the references from A to B. The report measures the cycles
+        /// again without it. Repeatable; all apply together. Needs
+        /// `--granularity source-file`.
+        #[arg(long, value_name = "FILE|NAME|A->B")]
+        pub without: Vec<String>,
+    }
+}
+
+/// What a member of a cycle is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CyclesGranularity {
+    #[default]
+    Function,
+    SourceFile,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct CyclesAnalyzer {
     builder: CallGraphBuilder,
+    granularity: CyclesGranularity,
+    without: Vec<String>,
 }
 
 impl CyclesAnalyzer {
@@ -56,11 +94,34 @@ impl CyclesAnalyzer {
         exclude_tests,
     }
 
+    /// Apply a whole [`CyclesOptions`] group.
+    pub fn with_options(self, opts: CyclesOptions) -> Self {
+        self.with_granularity(opts.granularity)
+            .with_without(opts.without)
+    }
+
+    pub fn with_granularity(mut self, granularity: CyclesGranularity) -> Self {
+        self.granularity = granularity;
+        self
+    }
+
+    /// Files, declarations and `A->B` references to measure without.
+    pub fn with_without(mut self, without: Vec<String>) -> Self {
+        self.without = without;
+        self
+    }
+
     pub fn analyze(
         &self,
         roots: impl Into<AnalyzeRoots>,
         format: OutputFormat,
     ) -> Result<String, AnalyzerError> {
+        if self.granularity == CyclesGranularity::SourceFile {
+            return self.analyze_source_files(&roots.into(), format);
+        }
+        if !self.without.is_empty() {
+            return Err(AnalyzerError::CyclesWithoutOnly);
+        }
         render_graph_report(
             &self.builder,
             roots,
@@ -68,6 +129,19 @@ impl CyclesAnalyzer {
             |roots, graph| Report::build(roots, &graph),
             format_markdown,
         )
+    }
+
+    fn analyze_source_files(
+        &self,
+        roots: &AnalyzeRoots,
+        format: OutputFormat,
+    ) -> Result<String, AnalyzerError> {
+        if format == OutputFormat::Jsonl {
+            return Err(UnsupportedFormat.into());
+        }
+        let graph = DeclGraph::build(self.builder.path_filter(), roots)?;
+        let report = source_files::Report::build(&graph, roots, &self.without)?;
+        render_report(&report, format, || source_files::format_markdown(&report))
     }
 }
 

@@ -39,6 +39,18 @@ pub(super) struct FilterConfig {
     exclude: Vec<String>,
 }
 
+impl From<&AnalyzePathFilter> for FilterConfig {
+    fn from(filter: &AnalyzePathFilter) -> Self {
+        let (only_tests, exclude_tests, exclude) = filter.parts();
+        Self {
+            diff: DiffScope::default(),
+            only_tests,
+            exclude_tests,
+            exclude: exclude.to_vec(),
+        }
+    }
+}
+
 impl FilterConfig {
     pub fn with_diff_only(self, diff_only: bool) -> Self {
         self.with_diff_scope(DiffScope::new(diff_only, None))

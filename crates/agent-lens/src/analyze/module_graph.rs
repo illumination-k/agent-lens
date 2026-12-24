@@ -13,11 +13,13 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use tracing::warn;
 
-use lens_domain::{CouplingEdge, ModulePath, TypeCensus};
+use lens_domain::{CouplingEdge, EdgeKind, ModulePath, TypeCensus};
 
+use super::decl_graph::{DeclGraph, NodeKind, RefKind};
 use super::module_label::ModuleLabeler;
 use super::{
-    AnalyzePathFilter, CrateAnalyzerError, SourceLang, relative_display_path, resolve_crate_root,
+    AnalyzePathFilter, AnalyzeRoots, CrateAnalyzerError, SourceLang, relative_display_path,
+    resolve_crate_root,
 };
 
 /// One module in the graph, paired with the file it was read from.
@@ -147,6 +149,52 @@ pub(crate) fn build_graph(
             .map(|graph| graph.as_ref().clone()),
         None => build_graph_uncached(path, filter),
     }
+}
+
+/// The graph with one node per source file, read off the declarations
+/// rather than the imports: files of one Go package need no import to
+/// depend on each other. Go and Rust only.
+pub(crate) fn build_source_file_graph(
+    path: &Path,
+    filter: &AnalyzePathFilter,
+) -> Result<ModuleGraph, CrateAnalyzerError> {
+    let roots = AnalyzeRoots::from(path);
+    let graph = DeclGraph::build(filter, &roots).map_err(Box::new)?;
+    let path_of = |file: usize| file_module_path(&graph.files[file].path);
+    let edges = graph
+        .edges
+        .iter()
+        .map(|edge| (edge, graph.file_pair(edge)))
+        .filter(|(_, (from, to))| from != to)
+        .map(|(edge, (from, to))| CouplingEdge {
+            from: path_of(from),
+            to: path_of(to),
+            symbol: graph.short_name(edge.to).to_owned(),
+            kind: match (edge.kind, graph.nodes[edge.to].kind) {
+                (RefKind::Call, _) => EdgeKind::Call,
+                (RefKind::Field, _) => EdgeKind::Field,
+                (RefKind::Mention, NodeKind::Type) => EdgeKind::Type,
+                (RefKind::Mention, _) => EdgeKind::Use,
+            },
+        })
+        .collect();
+    let modules = graph.files.iter().map(|file| ModuleFile {
+        path: file_module_path(&file.path),
+        file: roots.base().join(&file.path),
+        types: None,
+    });
+    Ok(ModuleGraph::new(
+        roots.base().to_path_buf(),
+        // One file is one node here, as it is in TypeScript.
+        ModuleLabeler::typescript(),
+        modules.collect::<Vec<_>>(),
+        edges,
+    ))
+}
+
+/// `a/b.go` in the canonical module shape: `crate::a::b.go`.
+fn file_module_path(display_path: &str) -> ModulePath {
+    ModulePath::new(format!("crate::{}", display_path.replace('/', "::")))
 }
 
 fn build_graph_uncached(
