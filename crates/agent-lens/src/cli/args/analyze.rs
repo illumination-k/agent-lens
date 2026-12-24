@@ -169,7 +169,7 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// ignored silently. JSON is the default; `--format md` emits a
     /// compact summary tuned for LLM context.
     #[command(after_long_help = examples::CYCLES)]
-    Cycles(AnalyzeCommonArgs),
+    Cycles(AnalyzeCallGraphArgs),
     /// Report functions that only pass the call along: single
     /// forwarding hops, and the chains they stack into.
     ///
@@ -641,6 +641,51 @@ impl AnalyzeCommonArgs {
     }
 }
 
+/// [`AnalyzeCommonArgs`] plus what only the call graph reads, for the
+/// analyzers built on it.
+#[derive(Debug, Clone, Args)]
+pub(in crate::cli) struct AnalyzeCallGraphArgs {
+    #[command(flatten)]
+    pub(in crate::cli) files: AnalyzeCommonArgs,
+    /// Resolve Go calls with the type-checked call graph in this file
+    /// instead of by syntax: interface methods, function values, and
+    /// receivers whose type no declaration spells out. Write the file from
+    /// inside the Go module with `go run
+    /// golang.org/x/tools/cmd/callgraph@latest -algo=vta -test -format
+    /// '{{.Filename}}:{{.Line}}:{{.Column}}{{"\t"}}{{.Dynamic}}{{"\t"}}{{posn .Callee}}{{"\t"}}{{.Callee.Name}}'
+    /// ./... > callgraph.tsv`. The module must build. Rewrite the file
+    /// after editing the sources: a call it does not describe is resolved
+    /// by syntax.
+    #[arg(long, value_name = "FILE")]
+    pub(in crate::cli) go_callgraph: Option<PathBuf>,
+}
+
+impl std::ops::Deref for AnalyzeCallGraphArgs {
+    type Target = AnalyzeCommonArgs;
+
+    fn deref(&self) -> &AnalyzeCommonArgs {
+        &self.files
+    }
+}
+
+/// The path filters and the call-graph input, on their way to an
+/// analyzer.
+pub(in crate::cli) struct CallGraphPathArgs {
+    pub(in crate::cli) path_filter: AnalyzePathArgs,
+    pub(in crate::cli) go_callgraph: Option<PathBuf>,
+}
+
+impl AnalyzeCallGraphArgs {
+    pub(in crate::cli) fn into_parts(self) -> (AnalyzeRoots, OutputFormat, CallGraphPathArgs) {
+        let (roots, format, path_filter) = self.files.into_parts();
+        let inputs = CallGraphPathArgs {
+            path_filter,
+            go_callgraph: self.go_callgraph,
+        };
+        (roots, format, inputs)
+    }
+}
+
 /// The single-entry counterpart to [`AnalyzeCommonArgs`], for the
 /// graph-rooted analyzers.
 ///
@@ -707,7 +752,7 @@ pub(in crate::cli) struct AnalyzeCommunitiesArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeGraphArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: GraphOptions,
 }
@@ -723,7 +768,7 @@ pub(in crate::cli) struct AnalyzeHotspotArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeHubsArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: HubsOptions,
 }
@@ -731,7 +776,7 @@ pub(in crate::cli) struct AnalyzeHubsArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeFootprintArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: FootprintOptions,
 }
@@ -739,7 +784,7 @@ pub(in crate::cli) struct AnalyzeFootprintArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeImpactArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: ImpactOptions,
 }
@@ -747,7 +792,7 @@ pub(in crate::cli) struct AnalyzeImpactArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeLayersArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: LayersOptions,
 }
@@ -755,7 +800,7 @@ pub(in crate::cli) struct AnalyzeLayersArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeRiskArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: RiskOptions,
 }
@@ -774,7 +819,7 @@ pub(in crate::cli) struct AnalyzeCoChangeArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeHiddenCouplingArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: CoChangeOptions,
 }
@@ -798,7 +843,7 @@ pub(in crate::cli) struct AnalyzeChangeEntropyArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeSearchArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: SearchOptions,
 }
@@ -814,7 +859,7 @@ pub(in crate::cli) struct AnalyzeSimilarityArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeForwardingArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: ForwardingOptions,
 }
@@ -822,7 +867,7 @@ pub(in crate::cli) struct AnalyzeForwardingArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeReachArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: ReachOptions,
 }
@@ -830,7 +875,7 @@ pub(in crate::cli) struct AnalyzeReachArgs {
 #[derive(Debug, Clone, Args)]
 pub(in crate::cli) struct AnalyzeNarrowableArgs {
     #[command(flatten)]
-    pub(in crate::cli) common: AnalyzeCommonArgs,
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: NarrowableOptions,
 }

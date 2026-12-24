@@ -253,6 +253,11 @@ pub enum AnalyzerError {
     UnsupportedExtension { path: PathBuf },
     #[error("failed to parse source: {0}")]
     Parse(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error(
+        "{path:?} line {line} is not a Go callgraph row; write the file with `callgraph -algo=vta -test -format '{format}' ./...`",
+        format = call_graph::go_callgraph::GO_CALLGRAPH_FORMAT
+    )]
+    GoCallgraph { path: PathBuf, line: usize },
     #[error("failed to serialize report: {0}")]
     Serialize(#[from] serde_json::Error),
     #[error(

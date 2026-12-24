@@ -232,10 +232,17 @@ pub(crate) enum Resolution {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ResolutionMethod {
+    /// The Go type checker named the callee of a statically dispatched
+    /// call — see [`super::go_callgraph`].
+    TypeChecked,
     /// The adapter bound the callee's name semantically — to a
     /// declaration in scope or an import it resolved to a file — and
     /// that declaration is a graph node. No name matching involved.
     Binding,
+    /// The Go toolchain's flow analysis found every callee a dynamically
+    /// dispatched call (an interface method, a function value) can reach
+    /// within the program it loaded.
+    TypeFlow,
     /// Matched a lexical candidate path (absolute, `self::`/`super::`,
     /// `Self::`, imports/aliases, glob imports) against a qualified name.
     Lexical,
@@ -412,7 +419,9 @@ mod tests {
     use super::ResolutionMethod;
 
     #[rstest]
+    #[case::type_checked(ResolutionMethod::TypeChecked, false)]
     #[case::binding(ResolutionMethod::Binding, false)]
+    #[case::type_flow(ResolutionMethod::TypeFlow, false)]
     #[case::lexical(ResolutionMethod::Lexical, false)]
     #[case::self_method(ResolutionMethod::SelfMethod, false)]
     #[case::last_segment(ResolutionMethod::LastSegment, true)]

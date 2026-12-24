@@ -9,8 +9,10 @@
 //!
 //! The graph is static and heuristic: no type inference, macro
 //! expansion, cross-crate resolution, runtime timing, or git history
-//! traversal is attempted here.
+//! traversal is attempted here. For Go, the type-checked call graph the
+//! Go toolchain prints can be read in instead ([`go_callgraph`]).
 
+pub(crate) mod go_callgraph;
 pub(crate) mod go_types;
 #[cfg(test)]
 mod metamorphic_tests;
@@ -19,11 +21,12 @@ pub(crate) mod module_path;
 pub(crate) mod resolve;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lens_domain::{
-    CallShape, FunctionComplexity, FunctionShape, InterfaceShape, ReExportShape, WrapperFinding,
+    CallPosition, CallShape, FunctionComplexity, FunctionShape, InterfaceShape, ReExportShape,
+    WrapperFinding,
 };
 use lens_rust::{CallIndexOptions, ValueReferenceShape};
 
@@ -34,6 +37,7 @@ use super::{
     changed_line_ranges, collect_source_files, read_source, scan_files_par,
     skip_file_error_if_walked,
 };
+use go_callgraph::{GoCallgraph, TypedCallees};
 use model::{
     CallGraphEdge, CallGraphNode, DelegationFacts, EdgeWeights, GraphLanguage,
     ModuleResolutionSummary, NodeVisibility, NodeWeights, Resolution, ResolutionCallCounts,
@@ -194,6 +198,7 @@ pub(crate) struct CallGraphBuilder {
     interface_facts: bool,
     argument_facts: bool,
     value_reference_facts: bool,
+    go_callgraph: Option<PathBuf>,
     path_filter: AnalyzePathFilter,
 }
 
@@ -206,6 +211,7 @@ impl CallGraphBuilder {
             interface_facts: false,
             argument_facts: false,
             value_reference_facts: false,
+            go_callgraph: None,
             path_filter: AnalyzePathFilter::new(),
         }
     }
@@ -243,6 +249,13 @@ impl CallGraphBuilder {
     /// visibility analyzer reads the result.
     pub(crate) fn with_value_reference_facts(mut self, value_reference_facts: bool) -> Self {
         self.value_reference_facts = value_reference_facts;
+        self
+    }
+
+    /// Resolve Go calls with the `callgraph` output at this path — see
+    /// [`go_callgraph`].
+    pub(crate) fn with_go_callgraph(mut self, path: Option<PathBuf>) -> Self {
+        self.go_callgraph = path;
         self
     }
 
@@ -323,6 +336,11 @@ impl CallGraphBuilder {
     }
 
     fn build_uncached(&self, roots: &AnalyzeRoots) -> Result<CallGraph, AnalyzerError> {
+        let go_callgraph = self
+            .go_callgraph
+            .as_deref()
+            .map(GoCallgraph::load)
+            .transpose()?;
         let filter = self.collection_filter().compile(roots.base())?;
         let sources: Vec<SourceFile> = collect_source_files(roots, &filter)?
             .into_iter()
@@ -358,7 +376,10 @@ impl CallGraphBuilder {
         let files = attach_macro_generated_methods(files, |f, path_is_test| {
             self.includes_function(f, path_is_test)
         });
-        let files = go_types::bind_go_receiver_calls(files);
+        let mut files = go_types::bind_go_receiver_calls(files);
+        if let Some(go_callgraph) = go_callgraph {
+            go_callgraph.attach(&mut files);
+        }
         Ok(CallGraph::build(files, self.argument_facts))
     }
 
@@ -494,6 +515,12 @@ impl CallGraphBuilder {
             value_references,
             go_type_facts,
             re_exports,
+            canonical_path: self
+                .go_callgraph
+                .as_ref()
+                .filter(|_| matches!(lang, SourceLang::Go))
+                .and_then(|_| std::fs::canonicalize(&file.path).ok()),
+            typed_callees: BTreeMap::new(),
         })
     }
 
@@ -549,6 +576,12 @@ macro_rules! delegate_call_graph_builders {
 
         pub fn with_exclude_patterns(mut self, exclude: Vec<String>) -> Self {
             self.$field = self.$field.with_exclude_patterns(exclude);
+            self
+        }
+
+        /// Resolve Go calls with the output of `callgraph` at this path.
+        pub fn with_go_callgraph(mut self, path: Option<std::path::PathBuf>) -> Self {
+            self.$field = self.$field.with_go_callgraph(path);
             self
         }
     };
@@ -906,6 +939,12 @@ pub(crate) struct FileGraphInput {
     /// barrels, Python package imports), followed across files when a
     /// call's binding names no node.
     pub(crate) re_exports: Arc<Vec<ReExportShape>>,
+    /// The file as the Go toolchain names it. Only set for a Go file when
+    /// a Go callgraph is joined.
+    pub(crate) canonical_path: Option<PathBuf>,
+    /// What the Go toolchain says each call reaches, filled by
+    /// [`GoCallgraph::attach`]. Takes precedence over the resolver.
+    pub(crate) typed_callees: BTreeMap<CallPosition, TypedCallees>,
 }
 
 impl SourceLang {
@@ -1154,7 +1193,14 @@ fn build_edges(
             if site.caller_qualified_name().is_some() && from.is_none() {
                 continue;
             }
-            let resolved = resolver.resolve(site, file.language);
+            let typed = site
+                .position
+                .known_value()
+                .and_then(|position| file.typed_callees.get(position));
+            let resolved = match typed {
+                Some(callees) => callees.resolve(site),
+                None => resolver.resolve(site, file.language),
+            };
             let module = site
                 .caller_module()
                 .unwrap_or(file.module.as_str())
@@ -1185,7 +1231,11 @@ fn build_edges(
             entry.call_count += 1;
             entry.weights.call_count += 1;
             entry.call_lines.push(site.line);
-            if argument_facts && let Some(arguments) = site.arguments.known_value() {
+            let arguments_line_up = typed.is_none_or(TypedCallees::arguments_line_up);
+            if argument_facts
+                && arguments_line_up
+                && let Some(arguments) = site.arguments.known_value()
+            {
                 entry.call_sites.push(model::CallSiteFacts {
                     line: site.line,
                     has_receiver_expression: site.has_receiver_expression(),
