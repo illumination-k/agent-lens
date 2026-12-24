@@ -157,13 +157,19 @@ fn only_free_production_functions_are_judged() {
     assert_eq!(report["candidate_count"], 0);
 }
 
-#[test]
-fn what_is_unresolved_ranks_last() {
-    let report = top(
-        "func f(t *low.T, xs map[int]any) {\n\tfor _, x := range xs {\n\t\tx.y()\n\t}\n\t_ = t.Sum()\n}\n\
-         func g(t *low.T) {}",
-        &[],
-    );
+/// Whichever is written first, and though the unresolved one uses more.
+#[rstest]
+#[case::written_first(true)]
+#[case::written_last(false)]
+fn what_is_unresolved_ranks_last(#[case] first: bool) {
+    let unresolved = "func f(t *low.T, xs map[int]any) {\n\tfor _, x := range xs {\n\t\tx.y()\n\t}\n\
+                      \t_ = t.Sum()\n}\n";
+    let resolved = "func g(t *low.T) {}\n";
+    let report = if first {
+        top(&format!("{unresolved}{resolved}"), &[])
+    } else {
+        top(&format!("{resolved}{unresolved}"), &[])
+    };
     let rows: Vec<(&Value, &Value)> = report["movable"]
         .as_array()
         .unwrap()
@@ -258,6 +264,7 @@ fn a_report_without_rows_has_no_table() {
         out.contains("0 of 1 judged") && !out.contains("| function"),
         "{out}"
     );
+    assert!(!out.contains("not read"), "{out}");
 }
 
 #[test]

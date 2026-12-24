@@ -519,6 +519,11 @@ mod tests {
     use super::*;
     use crate::test_support::write_file;
 
+    fn unresolved(graph: &DeclGraph, name: &str) -> usize {
+        let node = (0..graph.nodes.len()).find(|&node| graph.short_name(node) == name);
+        graph.unresolved[node.unwrap()]
+    }
+
     /// `file:from -> file:to kind count` for every edge.
     fn edges(files: &[(&str, &str)]) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
@@ -639,6 +644,8 @@ mod tests {
             .collect();
         assert_eq!(callers, ["with"]);
         assert_eq!(graph.guessed_call_count, 2);
+        assert_eq!(unresolved(&graph, "without"), 2);
+        assert_eq!(unresolved(&graph, "first"), 0);
     }
 
     /// `s.fast` without a call hands the method on, its own or one an
@@ -763,8 +770,8 @@ mod tests {
     #[case::ambiguous(
         "a.go",
         "package a\ntype P struct{}\ntype Q struct{}\nfunc (p P) go1() {}\nfunc (q Q) go1() {}\n\
-         func f(xs []P) { for _, x := range xs { x.go1() } }\n",
-        (1, 1)
+         func f(xs []P) { for _, x := range xs { x.go1(); x.go1(); x.go1() } }\n",
+        (3, 3)
     )]
     fn what_the_graph_cannot_see_is_counted(
         #[case] name: &str,
@@ -776,6 +783,7 @@ mod tests {
         let graph = DeclGraph::build(&CallGraphBuilder::new(), &dir.path().into()).unwrap();
         let counted = (graph.ambiguous_call_count, graph.untyped_selector_count);
         assert_eq!(counted, expected);
+        assert_eq!(unresolved(&graph, "f"), expected.0 + expected.1);
     }
 
     #[test]
