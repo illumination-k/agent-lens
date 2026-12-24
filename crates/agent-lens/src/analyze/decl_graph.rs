@@ -508,10 +508,11 @@ mod tests {
                 "t.go",
                 "type T struct{}\n\nfunc (t *T) Size() int { return 0 }",
             ),
+            ("first.go", "func first() {}"),
             ("with.go", "var all []T\n\nfunc with() { all[0].Size() }"),
             (
                 "without.go",
-                "func without() { info().Size(); info().Size() }",
+                "func without() { first(); info().Size(); info().Size() }",
             ),
         ] {
             write_file(dir.path(), name, &format!("package a\n\n{source}\n"));
@@ -520,7 +521,7 @@ mod tests {
         let callers: Vec<&str> = graph
             .edges
             .iter()
-            .filter(|edge| edge.kind == RefKind::Call)
+            .filter(|edge| edge.kind == RefKind::Call && graph.short_name(edge.to) == "T::Size")
             .map(|edge| graph.short_name(edge.from))
             .collect();
         assert_eq!(callers, ["with"]);
@@ -555,6 +556,49 @@ mod tests {
                 "a/s.go:S::fast -> a/s.go:S Mention 1",
             ]
         );
+    }
+
+    /// The type a field belongs to is found by its name and its line.
+    #[test]
+    fn types_on_one_line_keep_their_own_fields() {
+        assert_eq!(
+            edges(&[(
+                "lib.rs",
+                "struct A { x: u32 } struct B { x: u32 }\nfn f(b: B) { b.x; }\n",
+            )]),
+            ["lib.rs:f -> lib.rs:B Field 1"]
+        );
+    }
+
+    #[rstest]
+    #[case::none(|f: AnalyzePathFilter| f, &["Unit", "a", "unit", "b", "TestA"])]
+    #[case::exclude_tests(|f: AnalyzePathFilter| f.with_exclude_tests(true), &["a", "b"])]
+    #[case::only_tests(|f: AnalyzePathFilter| f.with_only_tests(true), &["TestA"])]
+    #[case::exclude(
+        |f: AnalyzePathFilter| f.with_exclude_patterns(vec!["b.go".to_owned()]),
+        &["Unit", "a", "unit", "TestA"]
+    )]
+    fn the_filter_reaches_the_scan(
+        #[case] filter: fn(AnalyzePathFilter) -> AnalyzePathFilter,
+        #[case] expected: &[&str],
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "a.rs",
+            "fn a() {}\n#[cfg(test)] const Unit: u32 = 1;\n#[test] fn unit() {}\n",
+        );
+        write_file(dir.path(), "b.go", "package p\n\nfunc b() {}\n");
+        write_file(dir.path(), "c_test.go", "package p\n\nfunc TestA() {}\n");
+        let filter = filter(AnalyzePathFilter::new());
+        let graph = DeclGraph::build(&filter, &dir.path().into()).unwrap();
+        let mut names: Vec<&str> = (0..graph.nodes.len())
+            .map(|n| graph.short_name(n))
+            .collect();
+        let mut expected = expected.to_vec();
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected);
     }
 
     /// Two impls of one method share a name but not their callers' lines.
@@ -598,8 +642,9 @@ mod tests {
     #[test]
     fn unread_languages_are_counted_beside_others_and_refused_alone() {
         let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), "x.py", "x = 1\n");
         let build = || DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into());
+        assert!(build().unwrap().files.is_empty());
+        write_file(dir.path(), "x.py", "x = 1\n");
         let err = build().unwrap_err();
         assert!(matches!(err, AnalyzerError::SourceFileLanguage { .. }));
         write_file(dir.path(), "a.go", "package a\n");
