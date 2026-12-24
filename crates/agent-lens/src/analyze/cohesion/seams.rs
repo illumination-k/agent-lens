@@ -17,6 +17,7 @@ use lens_domain::{CommunityAlgorithm, CommunityEdge, CommunityNode, FieldRole, p
 use serde::Serialize;
 use serde_json::Value;
 
+use super::super::call_graph::CallGraphBuilder;
 use super::super::decl_graph::{DeclEdge, DeclGraph, NodeKind, RefKind};
 use super::super::format::{render_backticked_list, render_overflow};
 use super::super::jsonl::JsonlSink;
@@ -115,7 +116,8 @@ impl SeamReport {
     ) -> Result<Self, AnalyzerError> {
         let scan = scan_state_files(filter, roots)?;
         let types = join(&scan.files);
-        let graph = DeclGraph::from_scan(filter, roots, &scan, &types)?;
+        let calls = CallGraphBuilder::from(&filter.path_filter());
+        let graph = DeclGraph::from_scan(&calls, roots, &scan, &types)?;
         let corpus = Corpus::new(&graph, &types);
         let seams = if extract.is_empty() {
             corpus.candidates()

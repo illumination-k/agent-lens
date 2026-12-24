@@ -172,6 +172,7 @@ Examples:
       --symbol parse --direction both --depth 2 --format md
     agent-lens analyze graph src/ --query path \\
       --symbol main --to write_stdout_json --format md
+    agent-lens analyze graph . --go-callgraph callgraph.tsv --format md
 ";
 
 pub const HUBS: &str = "\

@@ -135,6 +135,11 @@ pub struct Profile {
     /// Drop test-like files. Mutually exclusive with `only-tests`.
     #[serde(default)]
     pub exclude_tests: bool,
+    /// Output of the Go toolchain's `callgraph`, for the call-graph
+    /// analyzers in `tools` (`--go-callgraph` on the CLI). A relative path
+    /// is resolved like `path`.
+    #[serde(default)]
+    pub go_callgraph: Option<PathBuf>,
     /// Analyzers to run, in order.
     pub tools: Vec<ToolName>,
     /// Per-tool overrides. `None` means the table is absent and the
@@ -201,6 +206,14 @@ impl Profile {
                 }
             })
             .collect()
+    }
+
+    /// Resolve `go-callgraph` the way [`Self::resolved_paths`] resolves
+    /// `path`.
+    #[must_use]
+    pub fn with_go_callgraph_resolved(mut self, config_dir: &Path) -> Self {
+        self.go_callgraph = self.go_callgraph.map(|path| config_dir.join(path));
+        self
     }
 
     /// Why this profile cannot be run, if it cannot.
@@ -1069,6 +1082,22 @@ since = "90.days.ago"
         assert_eq!(
             profile.resolved_paths(Path::new("/repo")),
             [PathBuf::from("/abs/target")],
+        );
+    }
+
+    #[rstest]
+    #[case::relative("graph.tsv", "/repo/graph.tsv")]
+    #[case::absolute("/abs/graph.tsv", "/abs/graph.tsv")]
+    fn go_callgraph_resolves_against_config_dir(#[case] declared: &str, #[case] expected: &str) {
+        let profile: Profile = toml::from_str(&format!(
+            "path = \".\"\ntools = []\ngo-callgraph = \"{declared}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            profile
+                .with_go_callgraph_resolved(Path::new("/repo"))
+                .go_callgraph,
+            Some(PathBuf::from(expected)),
         );
     }
 

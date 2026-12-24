@@ -109,6 +109,12 @@ const PROFILE_FIELDS: &[Field] = &[
         presence: "default: false",
         desc: "Drop test-like files. Mutually exclusive with only-tests.",
     },
+    Field {
+        key: "go-callgraph",
+        ty: "string (path)",
+        presence: "optional",
+        desc: "Output of the Go toolchain's `callgraph`, which the call-graph analyzers in `tools` resolve Go calls with (same meaning as the --go-callgraph CLI flag, whose help has the command that writes it). A relative path is resolved against the directory holding agent-lens.toml.",
+    },
 ];
 
 /// One rendered table row. Per-tool rows are built from the options

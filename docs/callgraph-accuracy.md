@@ -237,7 +237,8 @@ and recall are both verdicts.
 `O` is the set of mapped oracle pairs (caller node, callee node); `R_m` the
 agent-lens `resolved` pairs with resolution method `m` (`lexical`,
 `self_method`, `last_segment`, `path_suffix`, `crate_narrowed`, and for
-TypeScript, Python and Go `binding`). A resolved edge with no caller node (a call in
+TypeScript, Python and Go `binding`; `--go-callgraph` adds `type_checked` and
+`type_flow`, which `run.py` does not use). A resolved edge with no caller node (a call in
 module-level code: a Rust `const` initialiser) is outside every set and only
 counted (`resolved edge excluded`).
 
@@ -442,6 +443,23 @@ is not read as external), go-cmp receivers bound per case of a type switch
 (`switch s := ps.(type)`), indexed values (`pp[0].IsNil()`), a call through a
 func-typed parameter (`f(x, y).Equal()`), and a package variable whose type
 differs between build-tagged files (`debug`).
+
+#### With `--go-callgraph`
+
+Measured 2026-12-24, reading `golang.org/x/tools/cmd/callgraph` v0.54.0
+(`-algo=vta -test`) through `--go-callgraph`. The oracle runs the same VTA
+analysis, so these numbers check the join onto agent-lens's call sites and
+nodes, not VTA itself; `run.py` keeps measuring the syntactic resolver.
+
+| Target | Precision before    | Precision after     | Static recall before | Static recall after |
+| ------ | ------------------- | ------------------- | -------------------- | ------------------- |
+| pflag  | 0.995 (1305 / 1311) | 1.000 (1304 / 1304) | 1.000 (1301 / 1301)  | 1.000 (1301 / 1301) |
+| go-cmp | 1.000 (428 / 428)   | 1.000 (454 / 454)   | 0.945 (428 / 453)    | 1.000 (453 / 453)   |
+| mux    | 0.986 (489 / 496)   | 1.000 (535 / 535)   | 0.914 (489 / 535)    | 1.000 (535 / 535)   |
+
+Every dynamic oracle edge is resolved or in a candidate set (none missed;
+368, 32 and 44 were), and candidate precision goes from 0.733, 0.377 and
+0.397 to 1.000.
 
 ### TypeScript
 

@@ -15,6 +15,7 @@ use tracing::warn;
 
 use lens_domain::{CouplingEdge, EdgeKind, ModulePath, TypeCensus};
 
+use super::call_graph::CallGraphBuilder;
 use super::decl_graph::{DeclGraph, NodeKind, RefKind};
 use super::module_label::ModuleLabeler;
 use super::{
@@ -159,7 +160,7 @@ pub(crate) fn build_source_file_graph(
     filter: &AnalyzePathFilter,
 ) -> Result<ModuleGraph, CrateAnalyzerError> {
     let roots = AnalyzeRoots::from(path);
-    let graph = DeclGraph::build(filter, &roots).map_err(Box::new)?;
+    let graph = DeclGraph::build(&CallGraphBuilder::from(filter), &roots).map_err(Box::new)?;
     let path_of = |file: usize| file_module_path(&graph.files[file].path);
     let edges = graph
         .edges
@@ -451,6 +452,27 @@ mod tests {
         let file = write(dir.path(), "m.py", "import os\n");
         let graph = build_graph(&file, &AnalyzePathFilter::new()).unwrap();
         assert_eq!(graph.modules.len(), 1);
+    }
+
+    #[rstest::rstest]
+    #[case::none(AnalyzePathFilter::new(), 3)]
+    #[case::exclude_tests(AnalyzePathFilter::new().with_exclude_tests(true), 2)]
+    #[case::only_tests(AnalyzePathFilter::new().with_only_tests(true), 0)]
+    #[case::exclude(AnalyzePathFilter::new().with_exclude_patterns(vec!["b.go".to_owned()]), 1)]
+    fn the_source_file_graph_keeps_to_the_filter(
+        #[case] filter: AnalyzePathFilter,
+        #[case] edges: usize,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.go", "package p\n\nfunc a() { b() }\n");
+        write(dir.path(), "b.go", "package p\n\nfunc b() { a() }\n");
+        write(
+            dir.path(),
+            "a_test.go",
+            "package p\n\nfunc TestA() { a() }\n",
+        );
+        let graph = build_source_file_graph(dir.path(), &filter).unwrap();
+        assert_eq!(graph.edges.len(), edges);
     }
 
     #[test]

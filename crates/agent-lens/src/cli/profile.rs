@@ -55,7 +55,8 @@ impl ResolvedProfile {
         };
         let found = config::find_profile(&chain, &selector.profile)?;
         let targets = found.profile.resolved_paths(found.config_dir());
-        let profile = found.profile;
+        let config_dir = found.config_dir().to_path_buf();
+        let profile = found.profile.with_go_callgraph_resolved(&config_dir);
         // Reported one path at a time, naming the entry as the profile
         // spelled it: with several paths in play, "does not exist" is
         // useless unless it says which one.
