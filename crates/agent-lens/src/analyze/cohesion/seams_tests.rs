@@ -229,7 +229,8 @@ fn files_that_refer_to_each_other_are_measured_as_one_cut() {
 }
 
 /// However much two packages refer to each other's files, a cut comes
-/// out of one of them.
+/// out of one of them. Each has files to spare, or a cluster across both
+/// would be dropped for leaving nothing behind.
 #[test]
 fn a_cluster_stays_inside_one_package() {
     let seams = seams(
@@ -240,8 +241,10 @@ fn a_cluster_stays_inside_one_package() {
                 "package p\n\nimport \"m/q\"\n\nfunc A() { q.B(); q.B(); q.B() }\n",
             ),
             ("p/rest.go", "package p\n\nfunc rest() {}\n"),
+            ("p/more.go", "package p\n\nfunc more() {}\n"),
             ("q/b.go", "package q\n\nfunc B() {}\n"),
             ("q/rest.go", "package q\n\nfunc rest() {}\n"),
+            ("q/more.go", "package q\n\nfunc more() {}\n"),
         ],
         &[],
     );
