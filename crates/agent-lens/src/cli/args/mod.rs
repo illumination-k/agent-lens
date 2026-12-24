@@ -796,6 +796,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_analyze_cohesion_by_type_flags() {
+        let cli = Cli::try_parse_from([
+            "agent-lens",
+            "analyze",
+            "cohesion",
+            ".",
+            "--by-type",
+            "--min-fields",
+            "8",
+        ])
+        .expect("clean parse");
+        let Command::Analyze(AnalyzeCommand::Cohesion(args)) = cli.command else {
+            panic!("expected analyze cohesion");
+        };
+        assert!(args.opts.by_type);
+        assert_eq!(args.opts.min_fields, Some(8));
+    }
+
+    #[test]
     fn parses_analyze_hotspot_with_since_and_top() {
         let cli = Cli::try_parse_from([
             "agent-lens",

@@ -38,6 +38,11 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// each file extension (Rust, TypeScript/JavaScript, Python, or Go).
     /// The JSON format is the default machine-readable output;
     /// `--format md` emits a compact summary tuned for LLM context.
+    ///
+    /// `--by-type` reports one row per Go or Rust struct instead, joined
+    /// across every file: which functions use which field, the fields
+    /// only one file uses, and the groups of fields never used together
+    /// — where a type that has grown too wide can be split.
     #[command(after_long_help = examples::COHESION)]
     Cohesion(AnalyzeCohesionArgs),
     /// Report per-function complexity metrics (Cyclomatic, Cognitive,

@@ -121,6 +121,7 @@ Examples:
     agent-lens analyze cohesion src/ --format md
     agent-lens analyze cohesion src/parser.rs --min-score 1 --format md
     agent-lens analyze cohesion . --diff-only --format md
+    agent-lens analyze cohesion . --by-type --exclude-tests --format md
 ";
 
 pub const COMPLEXITY: &str = "\

@@ -57,7 +57,7 @@ If the worst function lives in an `impl` block (Rust) or a class (TS/JS, Python,
 agent-lens analyze cohesion <hotspot-path> --format md
 ```
 
-`lcom4 ≥ 2` plus high cognitive in the same unit means: the methods are doing unrelated jobs _and_ one of them is a landmine. Splitting the unit is a high-leverage move.
+`lcom4 ≥ 2` plus high cognitive in the same unit means: the methods are doing unrelated jobs _and_ one of them is a landmine. Splitting the unit is a high-leverage move. For a struct whose methods span several files (Go, Rust), run `cohesion <dir> --by-type`: it lists the fields and functions that could leave together.
 
 ### 4. Verify the file isn't an architectural bottleneck
 

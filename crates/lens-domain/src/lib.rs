@@ -86,6 +86,8 @@
 //! * [`signature_similarity`] and [`token_similarity`] — the signature
 //!   component of a `similarity` pair score, and the token k-gram body
 //!   score `similarity --method token` uses in place of TSED.
+//! * [`type_state`] — which functions read, write or construct which
+//!   struct fields, the facts `cohesion --by-type` joins across files.
 //! * [`wrapper`] — thin-wrapper finding shape. Adapters decide what
 //!   counts as a trivial adapter in their grammar; the result type is
 //!   shared so `agent-lens` can dispatch on language without per-adapter
@@ -122,6 +124,7 @@ pub mod tree;
 pub mod tree_bound;
 pub mod tsed;
 pub mod type_shape;
+pub mod type_state;
 pub mod wrapper;
 
 pub use apted::{
@@ -204,5 +207,9 @@ pub use tsed::{
 };
 pub use type_shape::{
     TypeDefKind, TypeMemberShape, TypeShape, TypeVariantShape, normalize_type_text,
+};
+pub use type_state::{
+    AccessKind, FieldAccess, FieldRole, FieldTarget, StateField, StateFunction, StateType,
+    TypeStateFacts,
 };
 pub use wrapper::{ReuseMetrics, WrapperFinding, args_pass_through_by};

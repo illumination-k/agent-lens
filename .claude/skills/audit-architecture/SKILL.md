@@ -115,6 +115,14 @@ agent-lens analyze cohesion <path> --diff-only --format md
 
 …catches the case "I just added a method that uses none of the fields the others use".
 
+When one struct dominates the module (Go or Rust), join it across its files to see where it can be cut:
+
+```bash
+agent-lens analyze cohesion <path> --by-type --exclude-tests --format md
+```
+
+Start from fields `confined to` one file and from separate `cluster` lines; check the `shared` line for what the extracted part would still need.
+
 ### 6. Cross-reference
 
 The analyzers tell different stories that often line up:

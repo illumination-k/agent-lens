@@ -694,7 +694,7 @@ impl<'a> TypeScope<'a> {
 
     /// The imported module a bare operand names, when it is a namespace
     /// alias the scope does not shadow.
-    fn alias_operand(&self, operand: Node<'_>) -> Option<&'a str> {
+    pub(crate) fn alias_operand(&self, operand: Node<'_>) -> Option<&'a str> {
         if !matches!(operand.kind(), "identifier" | "package_identifier") {
             return None;
         }

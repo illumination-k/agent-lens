@@ -285,6 +285,8 @@ pub enum AnalyzerError {
     ComplexityRollupOption { flag: &'static str },
     #[error("{flag} only applies to complexity --rollup (or --base)")]
     ComplexityRollupOnly { flag: &'static str },
+    #[error("{flag} only applies to cohesion --by-type")]
+    CohesionByTypeOnly { flag: &'static str },
     #[error("cannot read base revision `{rev}`: {message}")]
     RollupBase { rev: String, message: String },
     #[error("{flag} does not apply to similarity --target {target}")]

@@ -342,8 +342,20 @@ mod tests {
     );
     assert_options_reach_the_analyzer!(
         cohesion_options_reach_the_analyzer: CohesionAnalyzer,
-        CohesionOptions { top: Some(3), diff_only: true, diff_range: None, min_score: Some(4) },
-        |a| a.with_top(Some(3)).with_min_score(Some(4)).with_diff_only(true)
+        CohesionOptions {
+            top: Some(3),
+            diff_only: true,
+            diff_range: None,
+            min_score: Some(4),
+            by_type: true,
+            min_fields: Some(6),
+        },
+        |a| a
+            .with_top(Some(3))
+            .with_min_score(Some(4))
+            .with_diff_only(true)
+            .with_by_type(true)
+            .with_min_fields(Some(6))
     );
     assert_options_reach_the_analyzer!(
         complexity_options_reach_the_analyzer: ComplexityAnalyzer,

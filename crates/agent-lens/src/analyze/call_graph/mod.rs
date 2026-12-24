@@ -11,7 +11,7 @@
 //! expansion, cross-crate resolution, runtime timing, or git history
 //! traversal is attempted here.
 
-mod go_types;
+pub(crate) mod go_types;
 #[cfg(test)]
 mod metamorphic_tests;
 pub(crate) mod model;
