@@ -169,7 +169,6 @@ fn peel_pointers(ty: &Type) -> &Type {
     match ty {
         Type::Reference(reference) => peel_pointers(&reference.elem),
         Type::Paren(paren) => peel_pointers(&paren.elem),
-        Type::Group(group) => peel_pointers(&group.elem),
         Type::Path(path) => match path.path.segments.last() {
             Some(last) if matches!(last.ident.to_string().as_str(), "Box" | "Rc" | "Arc") => {
                 first_type_argument(last).map_or(ty, peel_pointers)
@@ -441,7 +440,6 @@ impl AccessVisitor<'_> {
             }),
             Expr::Reference(reference) => self.type_of(&reference.expr),
             Expr::Paren(paren) => self.type_of(&paren.expr),
-            Expr::Group(group) => self.type_of(&group.expr),
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => self.type_of(&unary.expr),
             Expr::Struct(literal) => self.named(&literal.path),
             Expr::Call(call) => {
@@ -780,6 +778,13 @@ mod tests {
     #[case::method_result("self.get().a", &["app::m::S.get().a:Read"])]
     #[case::child_module("let c: child::C = y; c.a", &["app::m::child::C.a:Read"])]
     #[case::boxed("b.a", &["dep::Dep.a:Read"])]
+    #[case::undeclared_crate("let d: krate::D = y; d.a", &["krate::D.a:Read"])]
+    #[case::paren_type("let x: (Other) = y; x.a", &["app::other::Other.a:Read"])]
+    #[case::borrowed_base("(&t).a", &["app::m::T.a:Read"])]
+    #[case::dereferenced_base("(*t).a", &["app::m::T.a:Read"])]
+    #[case::borrowed_negation("f(&mut !self.p);", &["app::m::S.p:Read"])]
+    #[case::typed_closure("f(|x: &T| x.a);", &["app::m::T.a:Read"])]
+    #[case::macro_value("let x = format!(\"{}\", self.a);", &["app::m::S.a:Read"])]
     fn method_accesses(#[case] body: &str, #[case] expected: &[&str]) {
         let function = last_function(&format!(
             "impl S {{ fn go(&mut self, t: &mut T, b: std::sync::Arc<Box<Dep>>) {{ {body} }} }}"
@@ -805,6 +810,8 @@ mod tests {
     #[case::pattern("if let Some(x) = y { x.a; }")]
     #[case::closure("f(|x| x.a);")]
     #[case::loop_variable("for x in xs { x.a; }")]
+    #[case::associated_type("let x: <S as Iterator>::Item = y; x.a;")]
+    #[case::negated("let x: S = y; (!x).a;")]
     #[case::guarded_arm("let x = make(); match y { Some(x) if x.b => (), _ => { } } x.a;")]
     fn untyped_values_are_counted(#[case] body: &str) {
         let function = last_function(&format!("fn go() {{ {body} }}"));
@@ -818,6 +825,22 @@ mod tests {
         let kind = facts.types.last().unwrap();
         assert_eq!(kind.qualified_name, "app::m::Kind");
         assert!(kind.fields.is_empty() && !kind.is_test);
+    }
+
+    /// Either the item's own attribute or the module around it is enough.
+    #[rstest]
+    #[case::own_attribute("#[cfg(test)] enum E {} #[cfg(test)] impl S { fn m(&self) {} }")]
+    #[case::module("#[cfg(test)] mod tests { enum E {} impl super::S { fn m(&self) {} } }")]
+    fn test_scope_reaches_enums_and_methods(#[case] source: &str) {
+        let facts = facts(source);
+        assert!(facts.types.last().unwrap().is_test);
+        assert!(facts.functions.last().unwrap().is_test);
+    }
+
+    #[test]
+    fn only_self_paths_are_receiver_calls() {
+        let function = last_function("impl S { fn m(&self) { child::free(); Self::own(); } }");
+        assert_eq!(function.receiver_calls, ["own"]);
     }
 
     #[test]
@@ -856,7 +879,7 @@ mod tests {
         let facts = facts(
             "struct W {\n a: u32,\n gate: Mutex<()>,\n data: Arc<RwLock<Vec<S>>>,\n \
              peers: HashMap<String, Box<T>>,\n back: Option<Rc<Self>>,\n \
-             cb: fn(S) -> T,\n dynamic: Box<dyn Fn(S)>,\n}\nstruct Pair(S, Dep);",
+             cb: fn(S) -> T,\n dynamic: Box<dyn Fn(S)>,\n pair: Mutex<(u32,)>,\n}\nstruct Pair(S, Dep);",
         );
         let summary = |name: &str| -> Vec<(String, FieldRole, Vec<String>)> {
             let ty = facts
@@ -884,6 +907,7 @@ mod tests {
                 ("back".to_owned(), FieldRole::State, own(&["app::m::W"])),
                 ("cb".to_owned(), FieldRole::State, own(&[])),
                 ("dynamic".to_owned(), FieldRole::State, own(&[])),
+                ("pair".to_owned(), FieldRole::LockedState, own(&[])),
             ]
         );
         assert_eq!(

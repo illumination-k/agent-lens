@@ -166,10 +166,9 @@ fn a_field_separates_use_construction_and_tests() {
     );
 
     let excluded = json_of(&by_type().with_exclude_tests(true), &dir);
-    assert_eq!(
-        field_named(&excluded["types"][0], "hits")["test_function_count"],
-        0
-    );
+    let hits = field_named(&excluded["types"][0], "hits");
+    assert_eq!(hits["test_function_count"], 0);
+    assert_eq!(hits["functions"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -255,6 +254,14 @@ fn rust_impls_in_other_modules_join_their_type() {
     assert_eq!(field_named(hub, "gate")["role"], "lock");
     assert_eq!(field_named(hub, "b")["test_function_count"], 1);
     assert_eq!(hub["unresolved_selector_count"], 1);
+    // Two files are enough for a field to be confined to one of them.
+    assert_eq!(
+        hub["confined"],
+        json!([
+            {"file": "src/lib.rs", "fields": ["log"], "functions": ["sum"]},
+            {"file": "src/ops.rs", "fields": ["peer"], "functions": ["ask"]},
+        ])
+    );
     assert_eq!(
         hub["back_references"],
         json!([{
@@ -458,11 +465,32 @@ fn min_fields_needs_by_type() {
     );
 }
 
-/// A type wide enough to overflow every capped list still reads short.
-#[test]
-fn long_lists_are_capped() {
+/// One group is the whole type, so naming it says nothing.
+#[rstest]
+#[case::one("self.a; self.b; self.c;", "", 0)]
+#[case::three("self.a;", "fn y(&self) { self.b; } fn z(&self) { self.c; }", 3)]
+fn clusters_are_listed_from_two(#[case] x: &str, #[case] rest: &str, #[case] listed: usize) {
     let dir = tempfile::tempdir().unwrap();
-    let names: Vec<String> = (0..9).map(|i| format!("f{i}")).collect();
+    let source = format!(
+        "struct S {{ a: u32, b: u32, c: u32 }}\nimpl S {{ fn x(&self) {{ {x} }} {rest} }}\n"
+    );
+    write_file(dir.path(), "lib.rs", &source);
+    let md = by_type()
+        .with_min_fields(Some(3))
+        .analyze(dir.path(), OutputFormat::Md)
+        .unwrap();
+    assert!(md.contains("struct S"), "{md}");
+    assert_eq!(md.matches("cluster: ").count(), listed, "{md}");
+}
+
+/// A type wide enough to overflow every capped list still reads short,
+/// and one that just fits announces nothing more.
+#[rstest]
+#[case::at_the_cap(8, false)]
+#[case::over_the_cap(9, true)]
+fn long_lists_are_capped(#[case] width: usize, #[case] overflows: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..width).map(|i| format!("f{i}")).collect();
     let fields: String = names.iter().map(|n| format!("{n}: u32, ")).collect();
     write_file(
         dir.path(),
@@ -475,7 +503,12 @@ fn long_lists_are_capped() {
     }
     let md = by_type().analyze(dir.path(), OutputFormat::Md).unwrap();
     assert_eq!(md.matches("confined to").count(), 8, "{md}");
-    assert!(md.contains("  - +1 more confined group(s)\n"), "{md}");
+    assert_eq!(
+        md.contains("  - +1 more confined group(s)\n"),
+        overflows,
+        "{md}"
+    );
+    assert_eq!(md.contains(" more"), overflows, "{md}");
     assert!(
         !md.contains("cluster:"),
         "confined rows already say it: {md}"
@@ -489,7 +522,8 @@ fn long_lists_are_capped() {
     );
     let md = by_type().analyze(dir.path(), OutputFormat::Md).unwrap();
     assert_eq!(md.matches("(2 fn, 2 files)").count(), 8, "{md}");
-    assert!(md.contains(" +1 more\n"), "{md}");
+    assert_eq!(md.contains(" +1 more\n"), overflows, "{md}");
+    assert_eq!(md.contains(" more"), overflows, "{md}");
 }
 
 /// Type-wide figures of a struct whose method `i` uses the fields in

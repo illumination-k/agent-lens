@@ -436,6 +436,7 @@ mod tests {
     #[case::built_local("c := &T{}; c.a = 1", &["m::T.a:Construct"])]
     #[case::new_local("c := new(T); c.a = 1", &["m::T.a:Construct"])]
     #[case::zero_local("var c T; c.a = 1", &["m::T.a:Construct"])]
+    #[case::initialised_local("var c T = f(); c.a = 1", &["m::T.a:Write"])]
     #[case::pointer_local("var c *T; c.a = 1", &["m::T.a:Write"])]
     #[case::receiver_beside_literal("c := S{}; c.a = s.a", &["m::S.a:Construct", "m::S.a:Read"])]
     fn method_accesses(#[case] body: &str, #[case] expected: &[&str]) {
@@ -479,8 +480,10 @@ mod tests {
     fn methods_carry_receiver_calls_and_untyped_selectors() {
         let facts = facts(
             "func (s *S) M(xs []T) { s.load(); xs[0].save(); for _, x := range xs { _ = x.a } }\n\
-             func TestM(t *T) {}",
+             func TestM(t *T) {\n}",
         );
+        let lines = facts.functions.iter().map(|f| (f.start_line, f.end_line));
+        assert_eq!(lines.collect::<Vec<_>>(), [(5, 5), (6, 7)]);
         let method = &facts.functions[0];
         assert_eq!(method.qualified_name, "m::S::M");
         assert_eq!(

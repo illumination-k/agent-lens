@@ -539,6 +539,18 @@ mod tests {
         assert_eq!(counts, [3, 0]);
     }
 
+    /// A type of this crate that no file declares could be any type here;
+    /// one of another crate could not.
+    #[test]
+    fn an_undeclared_type_is_unresolved_only_within_the_crate() {
+        let files = [rust_file(
+            "app",
+            "struct S { a: u32 } \
+             fn m(own: crate::Generated, other: dep::Thing) { own.a; own.a; other.a; }",
+        )];
+        assert_eq!(join(&files)[0].unresolved_selectors, 2);
+    }
+
     #[test]
     fn go_duplicate_declarations_and_held_types_join() {
         let files = [
