@@ -226,6 +226,28 @@ fn a_stale_or_missing_row_leaves_the_syntactic_resolution() {
     assert_ne!(bare.1.as_deref(), Some("type_checked"));
 }
 
+/// A function literal called where it is written has no name to report as
+/// unresolved.
+#[test]
+fn a_nameless_call_that_reaches_no_node_stays_anonymous() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(
+        dir.path(),
+        "a.go",
+        "package p\n\nfunc Run() { func() {}() }\n",
+    );
+    let file = dir.path().join("a.go");
+    let file = file.display();
+    let rows = format!("{file}:3:23\tstatic\t{file}:3:14\tRun$1\n");
+    write_file(dir.path(), "callgraph.tsv", &rows);
+    let report = GraphAnalyzer::new()
+        .with_go_callgraph(Some(dir.path().join("callgraph.tsv")))
+        .analyze(dir.path(), OutputFormat::Json)
+        .unwrap();
+    let report: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["edges"][0]["resolution"], "anonymous");
+}
+
 /// The callee exists but is no node of this graph, so no other function
 /// of its name may stand in for it.
 #[test]
