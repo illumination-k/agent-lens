@@ -514,9 +514,9 @@ fixture or too-new file cannot disable analysis of the code around it.
 Go 1.27's `new(expr)` (`new(3)`, `new(mk("hi"))`) and methods with type
 parameters are newer than `tree-sitter-go`. A Go file the grammar rejects is
 retried through the Go toolchain's own `go/parser`, so analyzing such code
-needs `go` on `PATH` (`AGENT_LENS_GO` names another binary); without it the
-file is skipped under the rule above. The type parameters of such a method are
-not part of its reported signature.
+needs `go` on `PATH` (`AGENT_LENS_GO` names another binary), 1.27 or newer for
+the generic methods; without it the file is skipped under the rule above. The
+type parameters of such a method are not part of its reported signature.
 
 Language coverage per analyzer:
 

@@ -13,7 +13,9 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// Environment variable naming the `go` executable to run.
@@ -89,20 +91,20 @@ struct Helper {
     stdin: ChildStdin,
     stdout: ChildStdout,
     /// Holds `mask.go` until `go run` has compiled it.
-    _scratch: tempfile::TempDir,
+    _scratch: ScratchDir,
 }
 
 impl Helper {
     fn start(bin: &str) -> Result<Self, MaskError> {
-        let scratch = tempfile::tempdir()?;
-        std::fs::write(scratch.path().join("mask.go"), MASK_PROGRAM)?;
+        let scratch = ScratchDir::create()?;
+        std::fs::write(scratch.path.join("mask.go"), MASK_PROGRAM)?;
         // The helper needs nothing but the standard library: keep the
         // analyzed project's modules, flags and target platform, and
         // toolchain downloads, out of the build. `-trimpath` lets Go's
         // build cache hit although the scratch directory always differs.
         let mut child = Command::new(bin)
             .args(["run", "-trimpath", "mask.go"])
-            .current_dir(scratch.path())
+            .current_dir(&scratch.path)
             .env("GO111MODULE", "off")
             .env("GOTOOLCHAIN", "local")
             .env("GOFLAGS", "")
@@ -151,6 +153,37 @@ impl Helper {
     }
 }
 
+/// A private directory under the system temp dir, removed on drop.
+/// `tempfile` stays a dev-dependency: its `getrandom` would be a second
+/// major version in the shipped binary.
+struct ScratchDir {
+    path: PathBuf,
+}
+
+impl ScratchDir {
+    fn create() -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("agent-lens-go-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.path) {
+            tracing::debug!(path = %self.path.display(), %error, "failed to remove go scratch dir");
+        }
+    }
+}
+
 /// Same length and the same line breaks, so every byte offset and row in
 /// one text means the same place in the other.
 fn lines_up(source: &str, masked: &str) -> bool {
@@ -166,6 +199,22 @@ fn lines_up(source: &str, masked: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn go_is_installed() -> bool {
     Command::new("go").arg("version").output().is_ok()
+}
+
+/// Whether tests can expect `go/parser` to take methods with type
+/// parameters, which it rejects before Go 1.27.
+#[cfg(test)]
+pub(crate) fn go_parses_generic_methods() -> bool {
+    let Ok(output) = Command::new("go").args(["env", "GOVERSION"]).output() else {
+        return false;
+    };
+    let version = String::from_utf8_lossy(&output.stdout);
+    version
+        .trim()
+        .strip_prefix("go1.")
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .is_some_and(|minor| minor >= 27)
 }
 
 #[cfg(test)]
@@ -225,10 +274,6 @@ mod tests {
     #[case::make("var _ = make([]int, n-1)", "var _ = make([]int, n-1)")]
     #[case::no_argument("var _ = new()", "var _ = new()")]
     #[case::other_callee("var _ = x.new(3)", "var _ = x.new(3)")]
-    #[case::generic_method(
-        "func (t T) M[\n\tP any, // é\n](p P) {}",
-        "func (t T) M \n             \n (p P) {}"
-    )]
     #[case::generic_function("func F[P any](p P) {}", "func F[P any](p P) {}")]
     fn masks_only_what_the_grammar_lacks(#[case] decl: &str, #[case] expected: &str) {
         if !go_is_installed() {
@@ -239,6 +284,24 @@ mod tests {
             Helper::start("go").unwrap().mask(&source).unwrap(),
             format!("package p\n\n{expected}\n")
         );
+    }
+
+    #[test]
+    fn blanks_the_type_parameters_of_a_method() {
+        if !go_parses_generic_methods() {
+            return;
+        }
+        let source = "package p\n\nfunc (t T) M[\n\tP any, // é\n](p P) {}\n";
+        assert_eq!(
+            Helper::start("go").unwrap().mask(source).unwrap(),
+            "package p\n\nfunc (t T) M \n             \n (p P) {}\n"
+        );
+    }
+
+    #[test]
+    fn a_scratch_dir_is_removed_on_drop() {
+        let path = ScratchDir::create().unwrap().path.clone();
+        assert!(!path.exists());
     }
 
     #[test]

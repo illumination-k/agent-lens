@@ -520,7 +520,7 @@ fn node_value(node: Node<'_>, source: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::go_parser::go_is_installed;
+    use crate::go_parser::{go_is_installed, go_parses_generic_methods};
     use lens_domain::{TSEDOptions, calculate_tsed, find_similar_functions};
     use rstest::rstest;
 
@@ -794,7 +794,7 @@ mod tests {
         let src =
             "package p\ntype T struct{}\n\nfunc (t *T) Map[\n\tP any,\n](p P) P {\n\treturn p\n}\n";
         assert!(matches!(parse_with_grammar(src), Err(GoParseError::Syntax)));
-        if !go_is_installed() {
+        if !go_parses_generic_methods() {
             return;
         }
         let funcs = parse_functions(src);
