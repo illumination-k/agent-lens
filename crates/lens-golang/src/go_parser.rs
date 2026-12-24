@@ -13,9 +13,8 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// Environment variable naming the `go` executable to run.
@@ -90,13 +89,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Helper {
     stdin: ChildStdin,
     stdout: ChildStdout,
-    /// Holds `mask.go` until `go run` has compiled it.
-    _scratch: ScratchDir,
+    /// Holds `mask.go` until the first reply shows that `go run` has
+    /// compiled it. Not kept longer: a helper in a `static` is never
+    /// dropped, which would leave the directory behind.
+    scratch: Option<ScratchDir>,
 }
 
 impl Helper {
     fn start(bin: &str) -> Result<Self, MaskError> {
-        let scratch = ScratchDir::create()?;
+        let scratch = ScratchDir::create_in(&std::env::temp_dir())?;
         std::fs::write(scratch.path.join("mask.go"), MASK_PROGRAM)?;
         // The helper needs nothing but the standard library: keep the
         // analyzed project's modules, flags and target platform, and
@@ -121,7 +122,7 @@ impl Helper {
             (Some(stdin), Some(stdout)) => Ok(Self {
                 stdin,
                 stdout,
-                _scratch: scratch,
+                scratch: Some(scratch),
             }),
             _ => Err(MaskError::Io(ErrorKind::BrokenPipe.into())),
         }
@@ -137,6 +138,7 @@ impl Helper {
 
         let mut status = [0; 1];
         self.stdout.read_exact(&mut status)?;
+        self.scratch = None;
         let mut size = [0; 4];
         self.stdout.read_exact(&mut size)?;
         let mut body = vec![0; u32::from_le_bytes(size) as usize];
@@ -153,7 +155,7 @@ impl Helper {
     }
 }
 
-/// A private directory under the system temp dir, removed on drop.
+/// A private directory for `mask.go`, removed on drop.
 /// `tempfile` stays a dev-dependency: its `getrandom` would be a second
 /// major version in the shipped binary.
 struct ScratchDir {
@@ -161,11 +163,10 @@ struct ScratchDir {
 }
 
 impl ScratchDir {
-    fn create() -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        loop {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    /// Claim the first free name under `base`; another thread, or a killed
+    /// process with the same id, may hold the earlier ones.
+    fn create_in(base: &Path) -> std::io::Result<Self> {
+        for n in 0..1024 {
             let path = base.join(format!("agent-lens-go-{}-{n}", std::process::id()));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Ok(Self { path }),
@@ -173,6 +174,7 @@ impl ScratchDir {
                 Err(error) => return Err(error),
             }
         }
+        Err(ErrorKind::AlreadyExists.into())
     }
 }
 
@@ -299,9 +301,35 @@ mod tests {
     }
 
     #[test]
-    fn a_scratch_dir_is_removed_on_drop() {
-        let path = ScratchDir::create().unwrap().path.clone();
+    fn scratch_dirs_do_not_collide_and_are_removed_on_drop() {
+        let base = tempfile::tempdir().unwrap();
+        let first = ScratchDir::create_in(base.path()).unwrap();
+        let second = ScratchDir::create_in(base.path()).unwrap();
+        assert_ne!(first.path, second.path);
+        drop((first, second));
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_missing_temp_dir_is_an_error() {
+        let base = tempfile::tempdir().unwrap();
+        let error = ScratchDir::create_in(&base.path().join("missing"))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn the_scratch_dir_is_gone_after_the_first_reply() {
+        if !go_is_installed() {
+            return;
+        }
+        let mut helper = Helper::start("go").unwrap();
+        let path = helper.scratch.as_ref().unwrap().path.clone();
+        assert!(path.exists());
+        helper.mask("package p\n").unwrap();
         assert!(!path.exists());
+        helper.mask("package q\n").unwrap();
     }
 
     #[test]

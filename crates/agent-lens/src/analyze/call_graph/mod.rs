@@ -515,9 +515,11 @@ impl CallGraphBuilder {
             value_references,
             go_type_facts,
             re_exports,
-            canonical_path: (self.go_callgraph.is_some() && matches!(lang, SourceLang::Go))
-                .then(|| std::fs::canonicalize(&file.path).ok())
-                .flatten(),
+            canonical_path: self
+                .go_callgraph
+                .as_ref()
+                .filter(|_| matches!(lang, SourceLang::Go))
+                .and_then(|_| std::fs::canonicalize(&file.path).ok()),
             typed_callees: BTreeMap::new(),
         })
     }
