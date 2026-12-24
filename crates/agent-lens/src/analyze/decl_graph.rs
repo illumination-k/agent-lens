@@ -551,7 +551,8 @@ mod tests {
                 "t.go",
                 "type T struct{}\n\nfunc (t *T) Size() int { return 0 }",
             ),
-            ("first.go", "func first() {}"),
+            // Keeps `T` off the first two places in the graph.
+            ("first.go", "func first() {}\n\nfunc second() {}"),
             ("with.go", "var all []T\n\nfunc with() { all[0].Size() }"),
             (
                 "without.go",
