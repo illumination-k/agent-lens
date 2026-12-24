@@ -221,6 +221,12 @@ impl HiddenCouplingAnalyzer {
         self
     }
 
+    /// Resolve Go calls with the output of `callgraph` at this path.
+    pub fn with_go_callgraph(mut self, path: Option<PathBuf>) -> Self {
+        self.builder = self.builder.with_go_callgraph(path);
+        self
+    }
+
     /// Read `roots`' history, project the static graphs onto files, and
     /// report where the two disagree. Accepts a single path or several —
     /// see [`AnalyzeRoots`]; every root must sit in the same working

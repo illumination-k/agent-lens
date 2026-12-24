@@ -186,10 +186,10 @@ pub use signature_similarity::{
 };
 pub use source_walk::{IncludeAll, SourceFilter, collect_files_with_extension};
 pub use syntax::{
-    ArgumentShape, BodyShape, CallShape, CalleeBinding, FunctionShape, GLOB_IMPORT_ALIAS,
-    ImportShape, InterfaceMethodShape, InterfaceShape, LexicalResolutionStatus, OwnerKind,
-    OwnerShape, ParameterShape, ReExportShape, ReceiverExprKind, SignatureShape, SourceSpan,
-    SyntaxFact, TraitDeclShape, TraitImplShape, ValueTypeHint, VisibilityShape,
+    ArgumentShape, BodyShape, CallPosition, CallShape, CalleeBinding, FunctionShape,
+    GLOB_IMPORT_ALIAS, ImportShape, InterfaceMethodShape, InterfaceShape, LexicalResolutionStatus,
+    OwnerKind, OwnerShape, ParameterShape, ReExportShape, ReceiverExprKind, SignatureShape,
+    SourceSpan, SyntaxFact, TraitDeclShape, TraitImplShape, ValueTypeHint, VisibilityShape,
     callee_names_local_binding,
 };
 pub use token_similarity::{

@@ -54,7 +54,7 @@ pub(crate) struct ResolvedCall {
 }
 
 impl ResolvedCall {
-    fn resolved(id: String, method: ResolutionMethod) -> Self {
+    pub(super) fn resolved(id: String, method: ResolutionMethod) -> Self {
         Self {
             to: Some(id),
             candidates: Vec::new(),
@@ -63,7 +63,7 @@ impl ResolvedCall {
         }
     }
 
-    fn ambiguous(mut candidates: Vec<String>, method: ResolutionMethod) -> Self {
+    pub(super) fn ambiguous(mut candidates: Vec<String>, method: ResolutionMethod) -> Self {
         candidates.sort_unstable();
         candidates.dedup();
         Self {
@@ -74,7 +74,7 @@ impl ResolvedCall {
         }
     }
 
-    fn unresolved() -> Self {
+    pub(super) fn unresolved() -> Self {
         Self {
             to: None,
             candidates: Vec::new(),
@@ -83,7 +83,7 @@ impl ResolvedCall {
         }
     }
 
-    fn anonymous() -> Self {
+    pub(super) fn anonymous() -> Self {
         Self {
             resolution: Resolution::Anonymous,
             ..Self::unresolved()
@@ -1055,6 +1055,7 @@ mod tests {
                 },
             ],
             line: 1,
+            position: SyntaxFact::Unknown,
         }
     }
 

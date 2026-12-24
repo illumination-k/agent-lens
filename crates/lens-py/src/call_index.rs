@@ -339,6 +339,7 @@ impl FunctionBodyCallVisitor<'_, '_, '_> {
             lexical_resolution: LexicalResolutionStatus::NotAttempted,
             visible_imports: self.file.imports.to_vec(),
             line,
+            position: SyntaxFact::Unknown,
         }
     }
 }

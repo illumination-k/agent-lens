@@ -16,7 +16,8 @@
 //!     resolver could not pick between (`to` stays `null`).
 //!   - resolved and ambiguous edges carry `resolution_method`
 //!     provenance (`binding`, `lexical`, `self_method`,
-//!     `last_segment`, `path_suffix`, `crate_narrowed`). Grouped call sites that
+//!     `last_segment`, `path_suffix`, `crate_narrowed`, and with a Go
+//!     callgraph `type_checked`, `type_flow`). Grouped call sites that
 //!     reached the same target through different heuristics keep the
 //!     most direct one. Ambiguous edges with different candidate sets
 //!     no longer collapse into one edge.

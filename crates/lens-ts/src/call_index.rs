@@ -583,6 +583,7 @@ impl FunctionBodyCallVisitor<'_, '_> {
             lexical_resolution: LexicalResolutionStatus::NotAttempted,
             visible_imports: collector.imports.clone(),
             line,
+            position: SyntaxFact::Unknown,
         }
     }
 

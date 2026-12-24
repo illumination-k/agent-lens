@@ -135,6 +135,11 @@ impl ReachAnalyzer {
         each_section!(self.with_exclude_patterns(exclude))
     }
 
+    /// Resolve Go calls with the output of `callgraph` at this path.
+    pub fn with_go_callgraph(self, path: Option<std::path::PathBuf>) -> Self {
+        each_section!(self.with_go_callgraph(path))
+    }
+
     /// Restrict the report to these sections; empty means all of them.
     pub fn with_sections(mut self, sections: Vec<ReachSection>) -> Self {
         self.sections = sections;

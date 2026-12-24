@@ -12,9 +12,8 @@ lens-domain = { path = "../lens-domain", version = "0.12.0" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tree-sitter = "0.27"
-# Pinned to the crates.io release: Go 1.27's `new(expr)` does not parse
-# until upstream tree-sitter-go covers it (issue #494). Such a file is
-# warned about and skipped rather than failing the run.
+# The crates.io release lacks Go 1.27's `new(expr)` and generic methods
+# (issue #494); `src/go_parser.rs` covers them through the Go toolchain.
 tree-sitter-go = "0.25"
 
 [dev-dependencies]

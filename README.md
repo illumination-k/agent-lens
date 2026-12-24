@@ -511,9 +511,12 @@ named explicitly. Files found by walking a directory or module are skipped
 with a stderr warning (and dropped from call/module graphs), so one vendored
 fixture or too-new file cannot disable analysis of the code around it.
 
-Known gap: Go 1.27 generalized `new` to take an arbitrary expression
-(`new(mk("hi"))`, `new(3)`), which `tree-sitter-go` does not parse yet. Such
-a file is skipped under the rule above until upstream covers the syntax.
+Go 1.27's `new(expr)` (`new(3)`, `new(mk("hi"))`) and methods with type
+parameters are newer than `tree-sitter-go`. A Go file the grammar rejects is
+retried through the Go toolchain's own `go/parser`, so analyzing such code
+needs `go` on `PATH` (`AGENT_LENS_GO` names another binary), 1.27 or newer for
+the generic methods; without it the file is skipped under the rule above. The
+type parameters of such a method are not part of its reported signature.
 
 Language coverage per analyzer:
 
@@ -584,6 +587,26 @@ declared result, a package variable, a struct field, and a method promoted
 from an embedded struct resolve with `binding`. A receiver of a type from a
 package outside the workspace (`*flag.FlagSet`) is never matched to a
 workspace method; an interface value keeps name-based resolution.
+
+The call-graph analyzers can also read the type-checked call graph the Go
+toolchain prints
+([`golang.org/x/tools/cmd/callgraph`](https://pkg.go.dev/golang.org/x/tools/cmd/callgraph)),
+which settles interface calls, function values, and receivers whose type is
+only inferred. Write it from inside the module, which must build, and pass it
+with `--go-callgraph` (`go-callgraph` in a profile):
+
+```bash
+go run golang.org/x/tools/cmd/callgraph@latest -algo=vta -test \
+  -format '{{.Filename}}:{{.Line}}:{{.Column}}{{"\t"}}{{.Dynamic}}{{"\t"}}{{posn .Callee}}{{"\t"}}{{.Callee.Name}}' \
+  ./... > callgraph.tsv
+agent-lens analyze graph . --go-callgraph callgraph.tsv --format md
+```
+
+A call with one possible callee resolves with `type_checked` (static) or
+`type_flow` (dynamic); a dynamic call with several is `ambiguous` over exactly
+those callees. A call the file does not describe, or describes as it was before
+an edit, keeps the resolution above. Files `tree-sitter-go` cannot parse are
+still skipped, so their functions are not nodes.
 
 In TypeScript / JavaScript, callbacks registered with a recognised test
 harness (`describe`, `it`, `test`, hooks, `it.skip`-style chains) are units

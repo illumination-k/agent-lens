@@ -9,7 +9,9 @@ export type NodeVisibility =
   | "unknown";
 
 export type ResolutionMethod =
+  | "type_checked"
   | "binding"
+  | "type_flow"
   | "lexical"
   | "self_method"
   | "last_segment"
