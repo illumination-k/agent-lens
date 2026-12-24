@@ -289,12 +289,18 @@ agent-lens baseline compare baseline target/agent-lens/baseline.json
 agent-lens baseline compare baseline baseline.json --update   # ratchet
 ```
 
-Each metric gates in its own direction: maxima like `cognitive_max` or
-`lcom4_max` may only fall, `maintainability_index_min` may only rise, and
+Each metric gates in its own direction: maxima like `cognitive_max`,
+`lcom4_max`, `type_field_count_max` or `file_cycle_max` may only fall, `maintainability_index_min` may only rise, and
 context metrics (surface size like `file_count`, git-accumulating numbers like
 `commits_max`) are reported but never gated — a check that fails on every new
 commit is not a check. Snapshots are deterministic (nothing reads the clock)
 and honest about gaps (an unmeasured metric is omitted, never written as `0`).
+
+For `cohesion` and `cycles` a snapshot reads both report shapes, whichever the
+profile prints: units and whole types, function cycles and file cycles. Width is
+easy to hide, since moving fields into a nested struct lowers
+`type_field_count_max`; `field_functions_max`, the most functions using one
+field, rises when they all go through the new one.
 
 `--update` turns one way only: a gated metric takes the better of the two
 values — re-running after a regression cannot launder it into the new bar, and

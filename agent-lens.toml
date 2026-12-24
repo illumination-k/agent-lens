@@ -326,6 +326,7 @@ tools = [
   "complexity",
   "cohesion",
   "coupling",
+  "cycles",
   "hotspot",
   "similarity",
 ]

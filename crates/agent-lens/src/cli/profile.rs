@@ -23,6 +23,7 @@ use super::output::write_stdout_line;
 /// borrowed from it so callers hold one self-contained value; a profile
 /// is a handful of `Option`s and small `Vec`s, and this happens once per
 /// command.
+#[derive(Clone)]
 pub(super) struct ResolvedProfile {
     pub(super) name: String,
     pub(super) profile: config::Profile,
