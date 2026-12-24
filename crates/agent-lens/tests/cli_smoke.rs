@@ -2730,6 +2730,7 @@ fn analyze_similarity_paired_by_jsonl_tags_records_with_the_name_key() {
      [profile.audit.cycles]\ngranularity = \"source-file\"\nwithout = [\"a.go\"]\n"
 )]
 #[case::seams("[profile.audit.cohesion]\nseams = true\n")]
+#[case::one_cut("[profile.audit.cohesion]\nextract = [\"a.go\"]\n")]
 fn baseline_create_reads_types_and_file_cycles(#[case] options: &str) {
     let dir = tempfile::tempdir().unwrap();
     write_file(
@@ -2772,6 +2773,23 @@ fn baseline_create_reads_types_and_file_cycles(#[case] options: &str) {
             "function_cycle_max": 2,
         })
     );
+}
+
+/// A reading that fails for any other reason fails the snapshot: a
+/// missing metric would read as "not measured here".
+#[test]
+fn baseline_create_fails_when_a_reading_does() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "src/lib.rs", "fn a() {}\n");
+    std::fs::write(
+        dir.path().join("agent-lens.toml"),
+        "[profile.audit]\npath = \"src\"\nexclude = [\"[\"]\ntools = [\"cohesion\"]\n",
+    )
+    .unwrap();
+
+    let output = agent_lens(&["baseline", "create", "audit"], dir.path(), None);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
 }
 
 /// The file graph reads Go and Rust: elsewhere its metrics are missing,
