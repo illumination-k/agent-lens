@@ -350,6 +350,8 @@ mod tests {
             min_score: Some(4),
             by_type: true,
             min_fields: Some(6),
+            seams: true,
+            extract: vec!["a.go".to_owned()],
         },
         |a| a
             .with_top(Some(3))
@@ -357,6 +359,8 @@ mod tests {
             .with_diff_only(true)
             .with_by_type(true)
             .with_min_fields(Some(6))
+            .with_seams(true)
+            .with_extract(vec!["a.go".to_owned()])
     );
     assert_options_reach_the_analyzer!(
         complexity_options_reach_the_analyzer: ComplexityAnalyzer,

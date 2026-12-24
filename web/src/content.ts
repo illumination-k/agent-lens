@@ -141,7 +141,7 @@ export const ANALYZER_GROUPS: readonly AnalyzerGroup[] = [
       {
         name: "cohesion",
         summary:
-          "LCOM4 per impl block, class, or module unit: the number of connected components in the field-sharing graph.",
+          "LCOM4 per impl block, class, or module unit: the number of connected components in the field-sharing graph. For Go and Rust, also a struct joined across its files, and what moving a file out of its package would cost.",
       },
       {
         name: "coupling",

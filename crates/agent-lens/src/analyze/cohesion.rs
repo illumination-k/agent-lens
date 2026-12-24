@@ -14,6 +14,9 @@
 mod by_type;
 #[cfg(test)]
 mod by_type_tests;
+mod seams;
+#[cfg(test)]
+mod seams_tests;
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -55,6 +58,17 @@ analyzer_options! {
         /// every type.
         #[arg(long)]
         pub min_fields: Option<usize>,
+        /// Report what it would take to move each file, and each cluster
+        /// of files, out of its package: the fields that leave with it
+        /// against the functions, values and shared fields it needs of
+        /// the rest, and whether a dependency cycle is left. Reads Go
+        /// and Rust; for Rust the package is the crate.
+        #[arg(long)]
+        pub seams: bool,
+        /// The same for one cut, in detail: a file, a function or a
+        /// type. Repeatable; all names form one cut.
+        #[arg(long, value_name = "FILE|NAME")]
+        pub extract: Vec<String>,
     }
 }
 
@@ -68,6 +82,8 @@ pub struct CohesionAnalyzer {
     min_score: Option<usize>,
     by_type: bool,
     min_fields: Option<usize>,
+    seams: bool,
+    extract: Vec<String>,
 }
 
 impl CohesionAnalyzer {
@@ -103,6 +119,18 @@ impl CohesionAnalyzer {
         self
     }
 
+    /// Report what each file and cluster of files costs to cut out.
+    pub fn with_seams(mut self, seams: bool) -> Self {
+        self.seams = seams;
+        self
+    }
+
+    /// Files, functions and types to measure as one cut.
+    pub fn with_extract(mut self, extract: Vec<String>) -> Self {
+        self.extract = extract;
+        self
+    }
+
     delegate_filter_builders!(filter);
 
     /// Apply a whole [`CohesionOptions`] group. The CLI flags and the
@@ -115,6 +143,8 @@ impl CohesionAnalyzer {
             .with_diff_scope(diff)
             .with_by_type(opts.by_type)
             .with_min_fields(opts.min_fields)
+            .with_seams(opts.seams)
+            .with_extract(opts.extract)
     }
 
     /// Walk `roots`, analyze them, and produce a report in `format`.
@@ -125,6 +155,9 @@ impl CohesionAnalyzer {
         format: OutputFormat,
     ) -> Result<String, AnalyzerError> {
         let roots = roots.into();
+        if self.seams || !self.extract.is_empty() {
+            return self.analyze_seams(&roots, format);
+        }
         if self.by_type {
             let report = by_type::TypeReport::build(&self.filter, &roots)?;
             return render_report_jsonl(
@@ -148,6 +181,29 @@ impl CohesionAnalyzer {
             format,
             || format_markdown(&report, self.top, self.min_score),
             Some(("cohesion", &per_file_records::<CohesionShape>("unit"))),
+        )
+    }
+
+    fn analyze_seams(
+        &self,
+        roots: &AnalyzeRoots,
+        format: OutputFormat,
+    ) -> Result<String, AnalyzerError> {
+        let refused = [
+            (self.by_type, "--by-type"),
+            (self.min_score.is_some(), "--min-score"),
+            (self.min_fields.is_some(), "--min-fields"),
+            (self.filter.diff_scope().is_enabled(), "a diff gate"),
+        ];
+        if let Some((_, flag)) = refused.into_iter().find(|(set, _)| *set) {
+            return Err(AnalyzerError::CohesionSeamOption { flag });
+        }
+        let report = seams::SeamReport::build(&self.filter, roots, &self.extract)?;
+        render_report_jsonl(
+            &report,
+            format,
+            || report.render_markdown(self.top),
+            Some(("cohesion", &seams::records)),
         )
     }
 
