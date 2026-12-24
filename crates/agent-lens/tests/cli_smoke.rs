@@ -1207,6 +1207,77 @@ fn run_profile_names_the_missing_path_of_a_multi_path_profile() {
     assert!(!stderr.contains("\"internal\""), "got: {stderr}");
 }
 
+/// Every call-graph analyzer takes the Go toolchain's call graph, from
+/// the flag and from a profile, and binds the interface call with it.
+#[test]
+fn go_callgraph_reaches_every_call_graph_analyzer() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = concat!(
+        "package p\n\n",
+        "type A struct{}\n\nfunc (A) Do() {}\n\n",
+        "type B struct{}\n\nfunc (B) Do() {}\n\n",
+        "type Doer interface{ Do() }\n\n",
+        "func Run(d Doer) { d.Do() }\n",
+    );
+    write_file(dir.path(), "go.mod", "module example.com/p\n");
+    write_file(dir.path(), "p.go", source);
+    let file = dir.path().join("p.go");
+    let file = file.display();
+    let row = format!("{file}:13:24\tdynamic\t{file}:5:10\tDo\n");
+    write_file(dir.path(), "callgraph.tsv", &row);
+    write_file(
+        dir.path(),
+        "agent-lens.toml",
+        "[profile.go]\npath = \".\"\ngo-callgraph = \"callgraph.tsv\"\ntools = [\"graph\"]\n",
+    );
+    let resolved = |graph: &serde_json::Value| {
+        graph["edges"][0]["resolution_method"] == "type_flow"
+            && graph["edges"][0]["to"] == "p.go:A::Do:5"
+    };
+
+    let report = stdout_json(&agent_lens(&["run", "go"], dir.path(), None));
+    assert!(resolved(&report["results"][0]["report"]), "{report}");
+
+    run_git(dir.path(), &["init", "-q"]);
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-q", "-m", "init"]);
+    // `footprint` builds a graph only when something changed.
+    let changed = format!("{source}\nfunc Extra() {{}}\n");
+    write_file(dir.path(), "p.go", &changed);
+    // A malformed file fails each of them, which is the proof the flag
+    // reached the graph it builds.
+    write_file(dir.path(), "bad.tsv", "nonsense\n");
+    for (tool, extra) in [
+        ("cycles", &[] as &[&str]),
+        ("footprint", &[]),
+        ("forwarding", &[]),
+        ("graph", &[]),
+        ("hidden-coupling", &[]),
+        ("hubs", &[]),
+        ("impact", &["--function", "Run"]),
+        ("layers", &[]),
+        ("narrowable", &[]),
+        ("reach", &[]),
+        ("risk", &[]),
+        ("search", &["--query", "Run", "--rank", "graph"]),
+    ] {
+        let run = |rows: &str| {
+            let args = [&["analyze", tool, ".", "--go-callgraph", rows], extra].concat();
+            agent_lens(&args, dir.path(), None)
+        };
+        let good = run("callgraph.tsv");
+        let stderr = String::from_utf8_lossy(&good.stderr);
+        assert!(good.status.success(), "{tool}: {stderr}");
+        let bad = run("bad.tsv");
+        assert!(!bad.status.success(), "{tool}");
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            stderr.contains("not a Go callgraph row"),
+            "{tool}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn run_profile_drives_graph_query_end_to_end() {
     let dir = tempfile::tempdir().unwrap();

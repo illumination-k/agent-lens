@@ -17,10 +17,10 @@
 use std::collections::HashSet;
 
 use lens_domain::{
-    ArgumentShape, BodyShape, CallShape, FunctionShape, ImportShape, LexicalResolutionStatus,
-    OwnerKind, OwnerShape, ParameterShape, ReceiverExprKind, SignatureShape, SourceSpan,
-    SyntaxFact, ValueTypeHint, VisibilityShape, callee_names_local_binding, qualify_module,
-    starts_uppercase,
+    ArgumentShape, BodyShape, CallPosition, CallShape, FunctionShape, ImportShape,
+    LexicalResolutionStatus, OwnerKind, OwnerShape, ParameterShape, ReceiverExprKind,
+    SignatureShape, SourceSpan, SyntaxFact, ValueTypeHint, VisibilityShape,
+    callee_names_local_binding, qualify_module, starts_uppercase,
 };
 use tree_sitter::Node;
 
@@ -377,6 +377,7 @@ fn visit_calls(node: Node<'_>, ctx: &CallContext<'_>, out: &mut Vec<CallShape>) 
             lexical_resolution: LexicalResolutionStatus::NotAttempted,
             visible_imports: ctx.imports.to_vec(),
             line: node.start_position().row + 1,
+            position: call_position(node).map_or(SyntaxFact::Unknown, SyntaxFact::Known),
         });
     }
     let mut cursor = node.walk();
@@ -391,6 +392,22 @@ fn visit_calls(node: Node<'_>, ctx: &CallContext<'_>, out: &mut Vec<CallShape>) 
         }
         visit_calls(child, ctx, out);
     }
+}
+
+/// Where `go/ssa` places the call: at its `(`, or at the `go` / `defer`
+/// keyword of the statement the call belongs to.
+fn call_position(call: Node<'_>) -> Option<CallPosition> {
+    let at = match call.parent() {
+        Some(statement) if matches!(statement.kind(), "go_statement" | "defer_statement") => {
+            statement
+        }
+        _ => call.child_by_field_name("arguments")?,
+    };
+    let start = at.start_position();
+    Some(CallPosition {
+        line: start.row + 1,
+        column: start.column + 1,
+    })
 }
 
 /// The static type of the value a selector call (`x.M()`, `s.f.M()`,
@@ -745,6 +762,30 @@ mod tests {
         );
         assert_eq!(calls.len(), 3);
         assert_eq!(facts.types.len(), 1);
+    }
+
+    /// `go/ssa` places a call at its `(`, even lines below the start of
+    /// a chain, and a `go` / `defer` call at the keyword; columns count
+    /// bytes.
+    #[rstest]
+    #[case::plain("func a() { f(1) }", &[(3, 13)])]
+    #[case::nested("func a() { f(g()) }", &[(3, 13), (3, 15)])]
+    #[case::chain("func a(x T) {\n\tx.B().\n\t\tC()\n}", &[(5, 4), (4, 5)])]
+    #[case::go_and_defer("func a() {\n\tgo f(g())\n\tdefer f()\n}", &[(4, 2), (4, 8), (5, 2)])]
+    #[case::closure("func a() { go func() { f() }() }", &[(3, 12), (3, 25)])]
+    #[case::multibyte("func a() { \"é\"; f() }", &[(3, 19)])]
+    fn call_positions_are_the_go_toolchains(
+        #[case] body: &str,
+        #[case] expected: &[(usize, usize)],
+    ) {
+        let positions: Vec<(usize, usize)> = calls(&format!("package m\n\n{body}\n"), "m")
+            .iter()
+            .map(|call| {
+                let at = call.position.known_value().unwrap();
+                (at.line, at.column)
+            })
+            .collect();
+        assert_eq!(positions, expected);
     }
 
     /// The non-constant boundary of the classifier: negation of

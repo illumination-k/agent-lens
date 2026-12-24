@@ -585,6 +585,26 @@ from an embedded struct resolve with `binding`. A receiver of a type from a
 package outside the workspace (`*flag.FlagSet`) is never matched to a
 workspace method; an interface value keeps name-based resolution.
 
+The call-graph analyzers can also read the type-checked call graph the Go
+toolchain prints
+([`golang.org/x/tools/cmd/callgraph`](https://pkg.go.dev/golang.org/x/tools/cmd/callgraph)),
+which settles interface calls, function values, and receivers whose type is
+only inferred. Write it from inside the module, which must build, and pass it
+with `--go-callgraph` (`go-callgraph` in a profile):
+
+```bash
+go run golang.org/x/tools/cmd/callgraph@latest -algo=vta -test \
+  -format '{{.Filename}}:{{.Line}}:{{.Column}}{{"\t"}}{{.Dynamic}}{{"\t"}}{{posn .Callee}}{{"\t"}}{{.Callee.Name}}' \
+  ./... > callgraph.tsv
+agent-lens analyze graph . --go-callgraph callgraph.tsv --format md
+```
+
+A call with one possible callee resolves with `type_checked` (static) or
+`type_flow` (dynamic); a dynamic call with several is `ambiguous` over exactly
+those callees. A call the file does not describe, or describes as it was before
+an edit, keeps the resolution above. Files `tree-sitter-go` cannot parse are
+still skipped, so their functions are not nodes.
+
 In TypeScript / JavaScript, callbacks registered with a recognised test
 harness (`describe`, `it`, `test`, hooks, `it.skip`-style chains) are units
 named after the callee and its literal title — so a vitest / jest suite is not
