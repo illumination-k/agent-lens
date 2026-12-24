@@ -22,6 +22,7 @@ mod cohesion;
 mod complexity;
 mod coupling;
 mod dependence;
+mod go_parser;
 mod interfaces;
 mod mentions;
 mod method_names;

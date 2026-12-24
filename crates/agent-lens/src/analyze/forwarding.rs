@@ -127,6 +127,13 @@ impl ForwardingAnalyzer {
         each_section!(self.with_exclude_patterns(exclude))
     }
 
+    /// Resolve Go calls with the output of `callgraph` at this path. Only
+    /// the delegation section reads the call graph.
+    pub fn with_go_callgraph(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.delegation = self.delegation.with_go_callgraph(path);
+        self
+    }
+
     /// Restrict the report to these sections; empty means all of them.
     pub fn with_sections(mut self, sections: Vec<ForwardingSection>) -> Self {
         self.sections = sections;

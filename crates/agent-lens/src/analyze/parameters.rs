@@ -2005,9 +2005,12 @@ mod tests {
             lexical_resolution: LexicalResolutionStatus::NotAttempted,
             visible_imports: Vec::new(),
             line: 2,
+            position: SyntaxFact::Unknown,
         };
         let graph = CallGraph::build(
             vec![FileGraphInput {
+                canonical_path: None,
+                typed_callees: std::collections::BTreeMap::new(),
                 file: "src/lib.py".to_owned(),
                 language: GraphLanguage::Python,
                 module: "m".to_owned(),

@@ -139,7 +139,7 @@ impl CyclesAnalyzer {
         if format == OutputFormat::Jsonl {
             return Err(UnsupportedFormat.into());
         }
-        let graph = DeclGraph::build(self.builder.path_filter(), roots)?;
+        let graph = DeclGraph::build(&self.builder, roots)?;
         let report = source_files::Report::build(&graph, roots, &self.without)?;
         render_report(&report, format, || source_files::format_markdown(&report))
     }

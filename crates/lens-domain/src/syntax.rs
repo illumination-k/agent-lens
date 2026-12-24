@@ -378,6 +378,17 @@ pub struct CallShape {
     pub lexical_resolution: LexicalResolutionStatus,
     pub visible_imports: Vec<ImportShape>,
     pub line: usize,
+    /// Where the language's own toolchain says the call is, for joining a
+    /// call graph that toolchain computed onto the sites read here. Go
+    /// reports it; `Unknown` for every other adapter.
+    pub position: SyntaxFact<CallPosition>,
+}
+
+/// A 1-based line and byte column, spelled as `go/token.Position` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallPosition {
+    pub line: usize,
+    pub column: usize,
 }
 
 /// What a call's callee was bound to — see [`CallShape::callee_binding`].
@@ -713,6 +724,7 @@ mod tests {
             lexical_resolution: LexicalResolutionStatus::NotAttempted,
             visible_imports: Vec::new(),
             line: 12,
+            position: SyntaxFact::Unknown,
         };
         let path_call = CallShape {
             receiver_expr_kind: SyntaxFact::Known(ReceiverExprKind::None),
@@ -867,6 +879,7 @@ mod tests {
             lexical_resolution: LexicalResolutionStatus::NotAttempted,
             visible_imports: Vec::new(),
             line: 1,
+            position: SyntaxFact::Unknown,
         }
     }
 

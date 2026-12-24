@@ -265,6 +265,7 @@ impl From<CallSite> for CallShape {
                 .map(ImportShape::from)
                 .collect(),
             line: site.line,
+            position: SyntaxFact::Unknown,
         }
     }
 }

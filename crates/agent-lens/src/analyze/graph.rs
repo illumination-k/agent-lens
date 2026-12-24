@@ -79,6 +79,7 @@ pub struct GraphAnalyzer {
     only_tests: bool,
     exclude_tests: bool,
     exclude: Vec<String>,
+    go_callgraph: Option<std::path::PathBuf>,
 }
 
 impl GraphAnalyzer {
@@ -109,6 +110,12 @@ impl GraphAnalyzer {
         self
     }
 
+    /// Resolve Go calls with the output of `callgraph` at this path.
+    pub fn with_go_callgraph(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.go_callgraph = path;
+        self
+    }
+
     pub fn analyze(
         &self,
         roots: impl Into<AnalyzeRoots>,
@@ -124,6 +131,7 @@ impl GraphAnalyzer {
                 .with_only_tests(self.only_tests)
                 .with_exclude_tests(self.exclude_tests)
                 .with_exclude_patterns(self.exclude.clone())
+                .with_go_callgraph(self.go_callgraph.clone())
                 .analyze(roots, format);
         };
         GraphQueryAnalyzer::new(query, symbol)
@@ -134,6 +142,7 @@ impl GraphAnalyzer {
             .with_only_tests(self.only_tests)
             .with_exclude_tests(self.exclude_tests)
             .with_exclude_patterns(self.exclude.clone())
+            .with_go_callgraph(self.go_callgraph.clone())
             .analyze(roots, format)
     }
 }

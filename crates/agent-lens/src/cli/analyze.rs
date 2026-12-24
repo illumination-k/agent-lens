@@ -13,12 +13,13 @@ use agent_lens::analyze::{
 use agent_lens::config::{self, ConfigError};
 
 use super::args::{
-    AnalyzeChangeEntropyArgs, AnalyzeCoChangeArgs, AnalyzeCohesionArgs, AnalyzeCommand,
-    AnalyzeCommonArgs, AnalyzeCommunitiesArgs, AnalyzeComplexityArgs, AnalyzeCouplingArgs,
-    AnalyzeCyclesArgs, AnalyzeFootprintArgs, AnalyzeForwardingArgs, AnalyzeGraphArgs,
-    AnalyzeHiddenCouplingArgs, AnalyzeHotspotArgs, AnalyzeHubsArgs, AnalyzeImpactArgs,
-    AnalyzeLayersArgs, AnalyzeNarrowableArgs, AnalyzeOwnershipArgs, AnalyzePathArgs,
-    AnalyzeReachArgs, AnalyzeRiskArgs, AnalyzeRootArgs, AnalyzeSearchArgs, AnalyzeSimilarityArgs,
+    AnalyzeCallGraphArgs, AnalyzeChangeEntropyArgs, AnalyzeCoChangeArgs, AnalyzeCohesionArgs,
+    AnalyzeCommand, AnalyzeCommonArgs, AnalyzeCommunitiesArgs, AnalyzeComplexityArgs,
+    AnalyzeCouplingArgs, AnalyzeCyclesArgs, AnalyzeFootprintArgs, AnalyzeForwardingArgs,
+    AnalyzeGraphArgs, AnalyzeHiddenCouplingArgs, AnalyzeHotspotArgs, AnalyzeHubsArgs,
+    AnalyzeImpactArgs, AnalyzeLayersArgs, AnalyzeNarrowableArgs, AnalyzeOwnershipArgs,
+    AnalyzePathArgs, AnalyzeReachArgs, AnalyzeRiskArgs, AnalyzeRootArgs, AnalyzeSearchArgs,
+    AnalyzeSimilarityArgs, CallGraphPathArgs,
 };
 use super::output::write_stdout_line;
 
@@ -58,6 +59,10 @@ pub(super) fn build_analyze_command(
         paths: targets.to_vec(),
         format,
         path_filter: path_filter.clone(),
+    };
+    let call_graph = AnalyzeCallGraphArgs {
+        files: common.clone(),
+        go_callgraph: profile.go_callgraph.clone(),
     };
     // The graph-rooted pair takes the single entry it requires, so a
     // multi-path profile listing one of them is an error rather than a
@@ -103,7 +108,7 @@ pub(super) fn build_analyze_command(
         }),
         config::ToolName::HiddenCoupling => {
             AnalyzeCommand::HiddenCoupling(AnalyzeHiddenCouplingArgs {
-                common,
+                common: call_graph,
                 opts: profile.hidden_coupling.clone().unwrap_or_default(),
             })
         }
@@ -112,23 +117,23 @@ pub(super) fn build_analyze_command(
             opts: profile.hotspot.clone().unwrap_or_default(),
         }),
         config::ToolName::Hubs => AnalyzeCommand::Hubs(AnalyzeHubsArgs {
-            common,
+            common: call_graph,
             opts: profile.hubs.clone().unwrap_or_default(),
         }),
         config::ToolName::Impact => AnalyzeCommand::Impact(AnalyzeImpactArgs {
-            common,
+            common: call_graph,
             opts: profile.impact.clone().unwrap_or_default(),
         }),
         config::ToolName::Footprint => AnalyzeCommand::Footprint(AnalyzeFootprintArgs {
-            common,
+            common: call_graph,
             opts: profile.footprint.clone().unwrap_or_default(),
         }),
         config::ToolName::Forwarding => AnalyzeCommand::Forwarding(AnalyzeForwardingArgs {
-            common,
+            common: call_graph,
             opts: profile.forwarding.clone().unwrap_or_default(),
         }),
         config::ToolName::Layers => AnalyzeCommand::Layers(AnalyzeLayersArgs {
-            common,
+            common: call_graph,
             opts: profile.layers.clone().unwrap_or_default(),
         }),
         config::ToolName::Ownership => AnalyzeCommand::Ownership(AnalyzeOwnershipArgs {
@@ -136,15 +141,15 @@ pub(super) fn build_analyze_command(
             opts: profile.ownership.clone().unwrap_or_default(),
         }),
         config::ToolName::Narrowable => AnalyzeCommand::Narrowable(AnalyzeNarrowableArgs {
-            common,
+            common: call_graph,
             opts: profile.narrowable.clone().unwrap_or_default(),
         }),
         config::ToolName::Reach => AnalyzeCommand::Reach(AnalyzeReachArgs {
-            common,
+            common: call_graph,
             opts: profile.reach.clone().unwrap_or_default(),
         }),
         config::ToolName::Risk => AnalyzeCommand::Risk(AnalyzeRiskArgs {
-            common,
+            common: call_graph,
             opts: profile.risk.clone().unwrap_or_default(),
         }),
         config::ToolName::Similarity => AnalyzeCommand::Similarity(AnalyzeSimilarityArgs {
@@ -152,7 +157,7 @@ pub(super) fn build_analyze_command(
             opts: profile.similarity.clone().unwrap_or_default(),
         }),
         config::ToolName::Search => AnalyzeCommand::Search(AnalyzeSearchArgs {
-            common,
+            common: call_graph,
             opts: profile
                 .search
                 .clone()
@@ -161,19 +166,21 @@ pub(super) fn build_analyze_command(
                 })?,
         }),
         config::ToolName::Graph => AnalyzeCommand::Graph(AnalyzeGraphArgs {
-            common,
+            common: call_graph,
             opts: profile.graph.clone().unwrap_or_default(),
         }),
         // Analyzers with no options beyond the shared path/format args.
         config::ToolName::Cycles => AnalyzeCommand::Cycles(AnalyzeCyclesArgs {
-            common,
+            common: call_graph,
             opts: profile.cycles.clone().unwrap_or_default(),
         }),
     })
 }
 
-trait WithAnalyzePathArgs: Sized {
-    fn with_analyze_path_args(self, args: AnalyzePathArgs) -> Self;
+/// Hands an analyzer the arguments its command shares with others: the
+/// path filters, and for a call-graph analyzer [`CallGraphPathArgs`].
+trait WithAnalyzePathArgs<A = AnalyzePathArgs>: Sized {
+    fn with_analyze_path_args(self, args: A) -> Self;
 }
 
 macro_rules! impl_with_analyze_path_args {
@@ -205,6 +212,34 @@ macro_rules! impl_with_analyze_path_args {
         )+
     };
 }
+
+macro_rules! impl_with_call_graph_path_args {
+    ($($analyzer:ty),+ $(,)?) => {
+        $(
+            impl WithAnalyzePathArgs<CallGraphPathArgs> for $analyzer {
+                fn with_analyze_path_args(self, args: CallGraphPathArgs) -> Self {
+                    self.with_analyze_path_args(args.path_filter)
+                        .with_go_callgraph(args.go_callgraph)
+                }
+            }
+        )+
+    };
+}
+
+impl_with_call_graph_path_args!(
+    CyclesAnalyzer,
+    FootprintAnalyzer,
+    ForwardingAnalyzer,
+    GraphAnalyzer,
+    HiddenCouplingAnalyzer,
+    HubsAnalyzer,
+    ImpactAnalyzer,
+    LayersAnalyzer,
+    NarrowableAnalyzer,
+    ReachAnalyzer,
+    RiskAnalyzer,
+    SearchAnalyzer,
+);
 
 impl_with_analyze_path_args!(
     ChangeEntropyAnalyzer,

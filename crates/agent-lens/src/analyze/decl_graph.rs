@@ -13,7 +13,6 @@
 //! written down.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
 use lens_domain::DeclarationKind;
 
@@ -23,7 +22,7 @@ use super::runner::FilterConfig;
 use super::type_state::{
     FunctionId, RustPaths, StateFile, StateLang, StateScan, TypeState, join, scan_state_files,
 };
-use super::{AnalyzePathFilter, AnalyzeRoots, AnalyzerError};
+use super::{AnalyzeRoots, AnalyzerError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum NodeKind {
@@ -91,17 +90,17 @@ pub(super) struct DeclGraph {
 
 impl DeclGraph {
     pub(super) fn build(
-        filter: &AnalyzePathFilter,
+        calls: &CallGraphBuilder,
         roots: &AnalyzeRoots,
     ) -> Result<Self, AnalyzerError> {
-        let filter = FilterConfig::from(filter);
+        let filter = FilterConfig::from(calls.path_filter());
         let scan = scan_state_files(&filter, roots)?;
         if scan.files.is_empty() && scan.unsupported_file_count > 0 {
             return Err(AnalyzerError::SourceFileLanguage {
                 root: roots.display(),
             });
         }
-        let calls = call_graph(&filter, roots)?;
+        let calls = calls.build(roots)?;
         Ok(Self::join(&scan, &calls))
     }
 
@@ -150,17 +149,6 @@ impl DeclGraph {
             .and_then(|rest| rest.strip_prefix("::"))
             .unwrap_or(&node.qualified_name)
     }
-}
-
-fn call_graph(
-    filter: &FilterConfig,
-    roots: &AnalyzeRoots,
-) -> Result<Arc<CallGraph>, AnalyzerError> {
-    CallGraphBuilder::new()
-        .with_only_tests(filter.only_tests())
-        .with_exclude_tests(filter.exclude_tests())
-        .with_exclude_patterns(filter.exclude().to_vec())
-        .build(roots)
 }
 
 /// Distinct edges with their counts; a reference from a declaration to
@@ -413,7 +401,7 @@ mod tests {
         for (name, source) in files {
             write_file(dir.path(), name, source);
         }
-        let graph = DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into()).unwrap();
+        let graph = DeclGraph::build(&CallGraphBuilder::new(), &dir.path().into()).unwrap();
         let name = |node: usize| {
             let file = &graph.files[graph.nodes[node].file].path;
             format!("{file}:{}", graph.short_name(node))
@@ -517,7 +505,7 @@ mod tests {
         ] {
             write_file(dir.path(), name, &format!("package a\n\n{source}\n"));
         }
-        let graph = DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into()).unwrap();
+        let graph = DeclGraph::build(&CallGraphBuilder::new(), &dir.path().into()).unwrap();
         let callers: Vec<&str> = graph
             .edges
             .iter()
@@ -571,15 +559,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::none(|f: AnalyzePathFilter| f, &["Unit", "a", "unit", "b", "TestA"])]
-    #[case::exclude_tests(|f: AnalyzePathFilter| f.with_exclude_tests(true), &["a", "b"])]
-    #[case::only_tests(|f: AnalyzePathFilter| f.with_only_tests(true), &["TestA"])]
+    #[case::none(|f: CallGraphBuilder| f, &["Unit", "a", "unit", "b", "TestA"])]
+    #[case::exclude_tests(|f: CallGraphBuilder| f.with_exclude_tests(true), &["a", "b"])]
+    #[case::only_tests(|f: CallGraphBuilder| f.with_only_tests(true), &["TestA"])]
     #[case::exclude(
-        |f: AnalyzePathFilter| f.with_exclude_patterns(vec!["b.go".to_owned()]),
+        |f: CallGraphBuilder| f.with_exclude_patterns(vec!["b.go".to_owned()]),
         &["Unit", "a", "unit", "TestA"]
     )]
     fn the_filter_reaches_the_scan(
-        #[case] filter: fn(AnalyzePathFilter) -> AnalyzePathFilter,
+        #[case] filter: fn(CallGraphBuilder) -> CallGraphBuilder,
         #[case] expected: &[&str],
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -590,7 +578,7 @@ mod tests {
         );
         write_file(dir.path(), "b.go", "package p\n\nfunc b() {}\n");
         write_file(dir.path(), "c_test.go", "package p\n\nfunc TestA() {}\n");
-        let filter = filter(AnalyzePathFilter::new());
+        let filter = filter(CallGraphBuilder::new());
         let graph = DeclGraph::build(&filter, &dir.path().into()).unwrap();
         let mut names: Vec<&str> = (0..graph.nodes.len())
             .map(|n| graph.short_name(n))
@@ -599,6 +587,32 @@ mod tests {
         names.sort_unstable();
         expected.sort_unstable();
         assert_eq!(names, expected);
+    }
+
+    /// Only the Go toolchain knows which `Do` an interface call reaches.
+    #[rstest]
+    #[case::by_syntax(false, &[])]
+    #[case::by_the_go_callgraph(true, &["B::Do"])]
+    fn the_go_callgraph_settles_an_interface_call(#[case] joined: bool, #[case] expected: &[&str]) {
+        let dir = tempfile::tempdir().unwrap();
+        let run = "package p\n\ntype Doer interface{ Do() }\n\nfunc Run(d Doer) { d.Do() }\n";
+        write_file(dir.path(), "run.go", run);
+        let types = "package p\n\ntype A struct{}\n\nfunc (A) Do() {}\n\n\
+                     type B struct{}\n\nfunc (B) Do() {}\n";
+        write_file(dir.path(), "types.go", types);
+        let path = dir.path().display();
+        let row = format!("{path}/run.go:5:24\tdynamic\t{path}/types.go:9:10\tDo\n");
+        write_file(dir.path(), "calls.tsv", &row);
+        let calls = joined.then(|| dir.path().join("calls.tsv"));
+        let builder = CallGraphBuilder::new().with_go_callgraph(calls);
+        let graph = DeclGraph::build(&builder, &dir.path().into()).unwrap();
+        let called: Vec<&str> = graph
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == RefKind::Call)
+            .map(|edge| graph.short_name(edge.to))
+            .collect();
+        assert_eq!(called, expected);
     }
 
     /// Two impls of one method share a name but not their callers' lines.
@@ -634,7 +648,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), name, source);
-        let graph = DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into()).unwrap();
+        let graph = DeclGraph::build(&CallGraphBuilder::new(), &dir.path().into()).unwrap();
         let counted = (graph.ambiguous_call_count, graph.untyped_selector_count);
         assert_eq!(counted, expected);
     }
@@ -642,7 +656,7 @@ mod tests {
     #[test]
     fn unread_languages_are_counted_beside_others_and_refused_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let build = || DeclGraph::build(&AnalyzePathFilter::new(), &dir.path().into());
+        let build = || DeclGraph::build(&CallGraphBuilder::new(), &dir.path().into());
         assert!(build().unwrap().files.is_empty());
         write_file(dir.path(), "x.py", "x = 1\n");
         let err = build().unwrap_err();
