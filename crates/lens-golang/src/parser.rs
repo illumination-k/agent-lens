@@ -20,6 +20,7 @@ use lens_domain::{
 };
 use tree_sitter::{Node, Parser};
 
+use crate::go_parser::mask_unsupported_syntax;
 use crate::node_text::{node_str, node_text_or_empty};
 use crate::walk::{FnSite, walk_top_level_fns};
 
@@ -55,7 +56,8 @@ pub enum GoParseError {
     NoTree,
     /// The tree-sitter parse produced one or more `ERROR` / `MISSING`
     /// nodes. Tree-sitter is error-tolerant — it always builds a tree —
-    /// so this surfaces input that wouldn't compile under `gofmt`.
+    /// so this surfaces input that `gofmt` would reject, or syntax newer
+    /// than the grammar that the Go toolchain could not bridge.
     #[error("failed to parse Go source: tree contains parse errors")]
     Syntax,
 }
@@ -88,7 +90,19 @@ fn extract_with(source: &str) -> Result<Vec<FunctionDef>, GoParseError> {
     Ok(out)
 }
 
+/// Parse `source`, retrying a file the grammar rejects with the syntax it
+/// lacks masked out (see [`crate::go_parser`]). The tree's offsets are
+/// valid for `source` either way, so callers read text from `source`.
 pub(crate) fn parse_tree(source: &str) -> Result<tree_sitter::Tree, GoParseError> {
+    match parse_with_grammar(source) {
+        Err(GoParseError::Syntax) => mask_unsupported_syntax(source)
+            .ok_or(GoParseError::Syntax)
+            .and_then(|masked| parse_with_grammar(&masked)),
+        parsed => parsed,
+    }
+}
+
+fn parse_with_grammar(source: &str) -> Result<tree_sitter::Tree, GoParseError> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_go::LANGUAGE.into())
@@ -506,6 +520,7 @@ fn node_value(node: Node<'_>, source: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::go_parser::go_is_installed;
     use lens_domain::{TSEDOptions, calculate_tsed, find_similar_functions};
     use rstest::rstest;
 
@@ -533,6 +548,15 @@ mod tests {
         #[case] expected: &str,
     ) {
         assert_eq!(unquote_go_string_literal(input), expected);
+    }
+
+    fn collect_values<'a>(node: &'a TreeNode, label: &str, out: &mut Vec<&'a str>) {
+        if node.label == label {
+            out.push(node.value.as_str());
+        }
+        for c in &node.children {
+            collect_values(c, label, out);
+        }
     }
 
     fn parse_functions(src: &str) -> Vec<FunctionDef> {
@@ -736,28 +760,52 @@ mod tests {
         assert_eq!(names, ["mk", "f"]);
     }
 
-    /// Go 1.27 generalized `new` to accept an arbitrary expression, not
-    /// just a type ([spec: Allocation](https://go.dev/ref/spec#Allocation)),
-    /// and `tree-sitter-go` still restricts that slot to its type
-    /// production — so these shapes do not parse (issue #494). We wait for
-    /// upstream rather than carrying a patched grammar; the cost is bounded
-    /// because a walked file that fails to parse is warned about and
-    /// skipped instead of failing the run.
-    ///
-    /// The limitation is pinned deliberately: a `tree-sitter-go` bump that
-    /// fixes it breaks this test, which is the signal to delete it and move
-    /// these cases up into [`type_shaped_allocation_arguments_parse`].
+    /// Go 1.27 syntax `tree-sitter-go` does not cover (issue #494): `new`
+    /// of an [arbitrary expression](https://go.dev/ref/spec#Allocation)
+    /// and methods with type parameters. The grammar's gap is pinned
+    /// deliberately: a `tree-sitter-go` bump that closes it breaks this
+    /// test, which is the signal to drop that construct from `mask.go`.
     #[rstest]
     #[case::numeric_literal("new(3)")]
     #[case::unary_expression("new(-1)")]
     #[case::call_expression("new(mk(\"hi\"))")]
     #[case::conversion("new(int64(2))")]
     #[case::string_literal("new(\"16Gi\")")]
-    fn go_1_27_new_expr_arguments_do_not_parse_yet(#[case] expr: &str) {
-        let err = GoParser::new()
-            .parse(&allocation_source(expr))
-            .expect_err("upstream tree-sitter-go fixed new(expr): see the doc comment");
-        assert!(format!("{err}").contains("parse"));
+    fn new_of_an_expression_parses_through_go_parser(#[case] expr: &str) {
+        let src = allocation_source(expr);
+        assert!(matches!(
+            parse_with_grammar(&src),
+            Err(GoParseError::Syntax)
+        ));
+        if !go_is_installed() {
+            return;
+        }
+        let funcs = parse_functions(&src);
+        let names: Vec<_> = funcs.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["mk", "f"]);
+        // The callee keeps its real spelling, not the masked one.
+        let mut values = Vec::new();
+        collect_values(&funcs[1].tree, "identifier", &mut values);
+        assert!(values.contains(&"new"), "{values:?}");
+    }
+
+    #[test]
+    fn a_generic_method_parses_through_go_parser() {
+        let src =
+            "package p\ntype T struct{}\n\nfunc (t *T) Map[\n\tP any,\n](p P) P {\n\treturn p\n}\n";
+        assert!(matches!(parse_with_grammar(src), Err(GoParseError::Syntax)));
+        if !go_is_installed() {
+            return;
+        }
+        let funcs = parse_functions(src);
+        assert_eq!(funcs.len(), 1);
+        assert_eq!(funcs[0].name, "T::Map");
+        assert_eq!((funcs[0].start_line, funcs[0].end_line), (4, 8));
+        let sig = funcs[0].signature.as_ref().unwrap();
+        assert_eq!(sig.parameter_names, ["p"]);
+        assert_eq!(sig.return_type_paths, ["P"]);
+        // Known loss: the masked list is not there to be read.
+        assert!(sig.generics.is_empty());
     }
 
     #[test]
@@ -810,14 +858,6 @@ mod tests {
         #[case] label: &str,
         #[case] expected_values: &[&str],
     ) {
-        fn collect_values<'a>(node: &'a TreeNode, label: &str, out: &mut Vec<&'a str>) {
-            if node.label == label {
-                out.push(node.value.as_str());
-            }
-            for c in &node.children {
-                collect_values(c, label, out);
-            }
-        }
         let tree = parse_tree(src);
         let mut got = Vec::new();
         collect_values(&tree, label, &mut got);
