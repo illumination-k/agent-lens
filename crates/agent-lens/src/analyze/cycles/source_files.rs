@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use lens_domain::graph_algo::{WeightedEdge, condense, greedy_feedback_arcs};
 use serde::Serialize;
 
-use super::super::decl_graph::{DeclEdge, DeclGraph, DeclNode, NodeKind, RefKind};
+use super::super::decl_graph::{DeclEdge, DeclGraph, NodeKind, RefKind};
 use super::super::{AnalyzeRoots, AnalyzerError};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -197,11 +197,12 @@ impl Cut {
     fn parse(text: &str, graph: &DeclGraph) -> Result<Self, AnalyzerError> {
         let side = |name: &str| {
             let name = name.trim();
-            let selected = select(name, graph);
+            let selected = graph.select(name);
             if selected.contains(&true) {
                 Ok(selected)
             } else {
-                Err(AnalyzerError::CyclesWithoutNoMatch {
+                Err(AnalyzerError::DeclarationNoMatch {
+                    flag: "--without",
                     name: name.to_owned(),
                 })
             }
@@ -218,21 +219,6 @@ impl Cut {
             Self::Edge(from, to) => from[edge.from] && to[edge.to],
         }
     }
-}
-
-/// The declarations of the file `name` is a path or a path suffix of,
-/// or the ones called `name`.
-fn select(name: &str, graph: &DeclGraph) -> Vec<bool> {
-    let is_or_ends = |full: &str, separator: &str| {
-        full.strip_suffix(name)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with(separator))
-    };
-    let selects = |node: &DeclNode| {
-        !name.is_empty()
-            && (is_or_ends(&graph.files[node.file].path, "/")
-                || is_or_ends(&node.qualified_name, "::"))
-    };
-    graph.nodes.iter().map(selects).collect()
 }
 
 /// The cyclic file groups under both readings, largest first.

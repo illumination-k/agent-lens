@@ -164,7 +164,7 @@ fn without_measures_what_a_cut_leaves(
 fn a_cut_that_names_nothing_is_an_error(#[case] without: &str) {
     let err = analyze(PACKAGE, &[without], OutputFormat::Json).unwrap_err();
     assert!(
-        matches!(err, AnalyzerError::CyclesWithoutNoMatch { .. }),
+        matches!(err, AnalyzerError::DeclarationNoMatch { .. }),
         "{err}"
     );
 }

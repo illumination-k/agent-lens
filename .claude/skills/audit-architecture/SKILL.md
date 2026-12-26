@@ -131,6 +131,15 @@ agent-lens analyze cohesion <path> --by-type --exclude-tests --format md
 
 Start from fields `confined to` one file and from separate `cluster` lines; check the `shared` line for what the extracted part would still need.
 
+Then price the cut before proposing it:
+
+```bash
+agent-lens analyze cohesion <path> --seams --exclude-tests --format md
+agent-lens analyze cohesion <path> --extract <file> --exclude-tests --format md
+```
+
+Many `fields out` for a small `width` is a real seam. With `cycle: yes`, add what the cut needs to it (more `--extract`) or name the reference to invert.
+
 ### 6. Cross-reference
 
 The analyzers tell different stories that often line up:

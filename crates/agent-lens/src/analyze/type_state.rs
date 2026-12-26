@@ -178,9 +178,9 @@ pub(super) struct TypeState<'a> {
     /// Go methods a function selects on a value of this type, called or
     /// taken as a value, by qualified name.
     pub method_uses: BTreeSet<(FunctionId, String)>,
-    /// Selectors named like one of the fields, on a value whose type
-    /// could not be resolved.
-    pub unresolved_selectors: usize,
+    /// Parallel to `decl.fields`: selectors of that name on a value
+    /// whose type could not be resolved.
+    pub unresolved_selectors: Vec<usize>,
     /// Parallel to `decl.fields`: indices of the types each one holds.
     pub holds: Vec<BTreeSet<usize>>,
 }
@@ -239,7 +239,8 @@ impl TypeState<'_> {
     ) {
         for field in &self.decl.fields {
             let selectors = unresolved.get(&(lang, field.name.as_str()));
-            self.unresolved_selectors += selectors.copied().unwrap_or_default();
+            let count = selectors.copied().unwrap_or_default();
+            self.unresolved_selectors.push(count);
             let held = field.holds.iter();
             self.holds.push(
                 held.filter_map(|hint| resolver.type_index(lang, hint))
@@ -318,7 +319,7 @@ impl<'a> Resolver<'a> {
                 methods: Vec::new(),
                 method_uses: BTreeSet::new(),
                 usage: vec![BTreeMap::new(); decl.fields.len()],
-                unresolved_selectors: 0,
+                unresolved_selectors: Vec::new(),
                 holds: Vec::new(),
             })
             .collect()
@@ -399,7 +400,7 @@ impl<'a> Resolver<'a> {
     }
 }
 
-fn crate_of(path: &str) -> &str {
+pub(super) fn crate_of(path: &str) -> &str {
     path.split("::").next().unwrap_or(path)
 }
 
@@ -666,7 +667,7 @@ mod tests {
         )];
         let counts: Vec<usize> = join(&files)
             .iter()
-            .map(|ty| ty.unresolved_selectors)
+            .map(|ty| ty.unresolved_selectors.iter().sum())
             .collect();
         assert_eq!(counts, [3, 0]);
     }
@@ -680,7 +681,7 @@ mod tests {
             "struct S { a: u32 } \
              fn m(own: crate::Generated, other: dep::Thing) { own.a; own.a; other.a; }",
         )];
-        assert_eq!(join(&files)[0].unresolved_selectors, 2);
+        assert_eq!(join(&files)[0].unresolved_selectors, [2]);
     }
 
     #[test]

@@ -218,7 +218,7 @@ impl TypeView {
             clusters: names.clusters(),
             back_references: names.back_references(all),
             fields,
-            unresolved_selector_count: ty.unresolved_selectors,
+            unresolved_selector_count: ty.unresolved_selectors.iter().sum(),
         }
     }
 }

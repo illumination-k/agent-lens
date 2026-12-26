@@ -294,11 +294,13 @@ pub enum AnalyzerError {
     ComplexityRollupOnly { flag: &'static str },
     #[error("{flag} only applies to cohesion --by-type")]
     CohesionByTypeOnly { flag: &'static str },
+    #[error("{flag} does not apply to cohesion --seams or --extract")]
+    CohesionSeamOption { flag: &'static str },
     #[error("--without only applies to cycles --granularity source-file")]
     CyclesWithoutOnly,
-    #[error("--without {name:?} names no file and no declaration in the analyzed paths")]
-    CyclesWithoutNoMatch { name: String },
-    #[error("--granularity source-file reads Go and Rust only, and {root} holds neither")]
+    #[error("{flag} {name:?} names no file and no declaration in the analyzed paths")]
+    DeclarationNoMatch { flag: &'static str, name: String },
+    #[error("this report reads Go and Rust only, and {root} holds neither")]
     SourceFileLanguage { root: String },
     #[error("cannot read base revision `{rev}`: {message}")]
     RollupBase { rev: String, message: String },

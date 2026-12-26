@@ -815,6 +815,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_analyze_cohesion_seam_flags() {
+        let cli = Cli::try_parse_from([
+            "agent-lens",
+            "analyze",
+            "cohesion",
+            ".",
+            "--seams",
+            "--extract",
+            "a.go",
+            "--extract",
+            "B",
+        ])
+        .expect("clean parse");
+        let Command::Analyze(AnalyzeCommand::Cohesion(args)) = cli.command else {
+            panic!("expected analyze cohesion");
+        };
+        assert!(args.opts.seams);
+        assert_eq!(args.opts.extract, ["a.go", "B"]);
+    }
+
+    #[test]
     fn parses_analyze_hotspot_with_since_and_top() {
         let cli = Cli::try_parse_from([
             "agent-lens",

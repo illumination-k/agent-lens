@@ -44,6 +44,11 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// across every file: which functions use which field, the fields
     /// only one file uses, and the groups of fields never used together
     /// — where a type that has grown too wide can be split.
+    ///
+    /// `--seams` measures what each file and cluster of files would cost
+    /// to move out of its Go package or Rust crate, and `--extract` one
+    /// cut in detail: fields that leave with it, what it needs of the
+    /// rest, and whether the two still need each other.
     #[command(after_long_help = examples::COHESION)]
     Cohesion(AnalyzeCohesionArgs),
     /// Report per-function complexity metrics (Cyclomatic, Cognitive,

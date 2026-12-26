@@ -20,7 +20,8 @@ use super::call_graph::model::{Resolution, ResolutionMethod};
 use super::call_graph::{CallGraph, CallGraphBuilder};
 use super::runner::FilterConfig;
 use super::type_state::{
-    FunctionId, RustPaths, StateFile, StateLang, StateScan, TypeState, join, scan_state_files,
+    FunctionId, RustPaths, StateFile, StateLang, StateScan, TypeState, crate_of, join,
+    scan_state_files,
 };
 use super::{AnalyzeRoots, AnalyzerError};
 
@@ -40,6 +41,7 @@ pub(super) struct DeclNode {
     pub kind: NodeKind,
     pub start_line: usize,
     pub end_line: usize,
+    pub is_test: bool,
 }
 
 /// How one declaration refers to another.
@@ -67,6 +69,9 @@ pub(super) struct DeclEdge {
 pub(super) struct FileNode {
     pub path: String,
     pub module: String,
+    /// Which of the two units a dependency cycle is not allowed between:
+    /// the Go package or the Rust crate.
+    pub home: String,
 }
 
 /// The graph, ordered by file and line.
@@ -75,6 +80,10 @@ pub(super) struct DeclGraph {
     pub files: Vec<FileNode>,
     pub nodes: Vec<DeclNode>,
     pub edges: Vec<DeclEdge>,
+    /// Parallel to the scan: the node of each file's functions.
+    functions: Vec<Vec<usize>>,
+    /// Nodes of types and values by file, name and first line.
+    declarations: Vec<Vec<usize>>,
     /// Scanned files in a language the graph does not read.
     pub unsupported_file_count: usize,
     /// Calls with several possible targets: edges that may be missing.
@@ -95,20 +104,31 @@ impl DeclGraph {
     ) -> Result<Self, AnalyzerError> {
         let filter = FilterConfig::from(calls.path_filter());
         let scan = scan_state_files(&filter, roots)?;
+        let types = join(&scan.files);
+        Self::from_scan(calls, roots, &scan, &types)
+    }
+
+    /// The graph over a scan the caller goes on to read itself.
+    pub(super) fn from_scan(
+        calls: &CallGraphBuilder,
+        roots: &AnalyzeRoots,
+        scan: &StateScan,
+        types: &[TypeState<'_>],
+    ) -> Result<Self, AnalyzerError> {
         if scan.files.is_empty() && scan.unsupported_file_count > 0 {
             return Err(AnalyzerError::SourceFileLanguage {
                 root: roots.display(),
             });
         }
         let calls = calls.build(roots)?;
-        Ok(Self::join(&scan, &calls))
+        Ok(Self::join(scan, types, &calls))
     }
 
-    fn join(scan: &StateScan, calls: &CallGraph) -> Self {
+    fn join(scan: &StateScan, types: &[TypeState<'_>], calls: &CallGraph) -> Self {
         let table = NodeTable::new(&scan.files);
         let mut edges = EdgeSet::default();
-        for ty in join(&scan.files) {
-            add_field_edges(&ty, &table, &mut edges);
+        for ty in types {
+            add_field_edges(ty, &table, &mut edges);
         }
         add_mention_edges(&scan.files, &table, &mut edges);
         let guessed_call_count = add_call_edges(calls, &table, &mut edges);
@@ -120,8 +140,14 @@ impl DeclGraph {
                 .map(|file| FileNode {
                     path: file.display_path.clone(),
                     module: file.module.clone(),
+                    home: match file.lang {
+                        StateLang::Go => file.module.clone(),
+                        StateLang::Rust => crate_of(&file.module).to_owned(),
+                    },
                 })
                 .collect(),
+            functions: table.functions,
+            declarations: table.declarations,
             nodes: table.nodes,
             edges: edges.finish(),
             unsupported_file_count: scan.unsupported_file_count,
@@ -133,6 +159,34 @@ impl DeclGraph {
             guessed_call_count,
             untyped_selector_count: functions.map(|f| f.untyped_selectors.len()).sum(),
         }
+    }
+
+    pub(super) fn function_node(&self, (file, function): FunctionId) -> usize {
+        self.functions[file][function]
+    }
+
+    pub(super) fn type_node(&self, ty: &TypeState<'_>) -> Option<usize> {
+        type_node(ty, &self.nodes, &self.declarations)
+    }
+
+    /// The package or crate a declaration is in.
+    pub(super) fn home(&self, node: usize) -> &str {
+        &self.files[self.nodes[node].file].home
+    }
+
+    /// Which declarations `name` picks: those of the file it is a path
+    /// or a path suffix of, or the ones called so.
+    pub(super) fn select(&self, name: &str) -> Vec<bool> {
+        let is_or_ends = |full: &str, separator: &str| {
+            full.strip_suffix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with(separator))
+        };
+        let selects = |node: &DeclNode| {
+            !name.is_empty()
+                && (is_or_ends(&self.files[node.file].path, "/")
+                    || is_or_ends(&node.qualified_name, "::"))
+        };
+        self.nodes.iter().map(selects).collect()
     }
 
     /// The files an edge leads from and to.
@@ -214,7 +268,8 @@ impl<'a> NodeTable<'a> {
                     DeclarationKind::Type => NodeKind::Type,
                     DeclarationKind::Value => NodeKind::Value,
                 };
-                (&decl.qualified_name, kind, decl.start_line, decl.end_line)
+                let lines = (decl.start_line, decl.end_line);
+                (&decl.qualified_name, kind, lines, decl.is_test)
             });
             let declarations = declarations
                 .map(|decl| table.push(index, file.lang, decl))
@@ -222,12 +277,8 @@ impl<'a> NodeTable<'a> {
             table.declarations.push(declarations);
             let functions = file.facts.functions.iter().map(|function| {
                 let lines = (function.start_line, function.end_line);
-                (
-                    &function.qualified_name,
-                    NodeKind::Function,
-                    lines.0,
-                    lines.1,
-                )
+                let name = &function.qualified_name;
+                (name, NodeKind::Function, lines, function.is_test)
             });
             let functions = functions
                 .map(|function| table.push(index, file.lang, function))
@@ -244,15 +295,16 @@ impl<'a> NodeTable<'a> {
         &mut self,
         file: usize,
         lang: StateLang,
-        (name, kind, start_line, end_line): (&'a String, NodeKind, usize, usize),
+        (name, kind, lines, is_test): (&'a String, NodeKind, (usize, usize), bool),
     ) -> usize {
         let node = self.nodes.len();
         self.nodes.push(DeclNode {
             qualified_name: name.clone(),
             file,
             kind,
-            start_line,
-            end_line,
+            start_line: lines.0,
+            end_line: lines.1,
+            is_test,
         });
         self.by_name.entry((lang, name)).or_insert(node);
         if lang == StateLang::Rust {
@@ -309,12 +361,15 @@ impl<'a> NodeTable<'a> {
     }
 }
 
-fn add_field_edges(ty: &TypeState<'_>, table: &NodeTable<'_>, edges: &mut EdgeSet) {
-    let target = table.declarations[ty.file].iter().copied().find(|&node| {
-        let node = &table.nodes[node];
+fn type_node(ty: &TypeState<'_>, nodes: &[DeclNode], declarations: &[Vec<usize>]) -> Option<usize> {
+    declarations[ty.file].iter().copied().find(|&node| {
+        let node = &nodes[node];
         node.qualified_name == ty.decl.qualified_name && node.start_line == ty.decl.start_line
-    });
-    let Some(target) = target else {
+    })
+}
+
+fn add_field_edges(ty: &TypeState<'_>, table: &NodeTable<'_>, edges: &mut EdgeSet) {
+    let Some(target) = type_node(ty, &table.nodes, &table.declarations) else {
         return;
     };
     for usage in &ty.usage {
