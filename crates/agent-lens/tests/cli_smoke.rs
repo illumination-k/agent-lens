@@ -1255,6 +1255,7 @@ fn go_callgraph_reaches_every_call_graph_analyzer() {
         ("graph", &[]),
         ("hidden-coupling", &[]),
         ("hubs", &[]),
+        ("hubs", &["--movable"]),
         ("impact", &["--function", "Run"]),
         ("layers", &[]),
         ("narrowable", &[]),

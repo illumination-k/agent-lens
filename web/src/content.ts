@@ -172,7 +172,7 @@ export const ANALYZER_GROUPS: readonly AnalyzerGroup[] = [
       {
         name: "hubs",
         summary:
-          "Outlier fan-out god functions, outlier fan-in blast-radius carriers, Henry-Kafura bottlenecks, and cross-module pull.",
+          "Outlier fan-out god functions, outlier fan-in blast-radius carriers, Henry-Kafura bottlenecks, and cross-module pull; or the functions that could move down a layer without a new dependency (Go, Rust).",
       },
       {
         name: "layers",

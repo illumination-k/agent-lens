@@ -296,6 +296,8 @@ pub enum AnalyzerError {
     CohesionByTypeOnly { flag: &'static str },
     #[error("{flag} does not apply to cohesion --seams or --extract")]
     CohesionSeamOption { flag: &'static str },
+    #[error("--allow only applies to hubs --movable")]
+    HubsAllowOnly,
     #[error("--without only applies to cycles --granularity source-file")]
     CyclesWithoutOnly,
     #[error("{flag} {name:?} names no file and no declaration in the analyzed paths")]

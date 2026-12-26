@@ -265,6 +265,10 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// The parser is chosen from each file extension (Rust,
     /// TypeScript/JavaScript, Python, or Go). JSON is the default;
     /// `--format md` emits ranked lists capped at `--top` (default 20).
+    ///
+    /// `--movable` (Go, Rust) lists the functions that could live in a
+    /// module further down instead, because everything they refer to —
+    /// types as well as calls — is already there or below it.
     #[command(after_long_help = examples::HUBS)]
     Hubs(AnalyzeHubsArgs),
     /// Report the blast radius of a change: which functions

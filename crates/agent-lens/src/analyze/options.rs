@@ -398,8 +398,15 @@ mod tests {
     );
     assert_options_reach_the_analyzer!(
         hubs_options_reach_the_analyzer: HubsAnalyzer,
-        HubsOptions { top: Some(3) },
-        |a| a.with_top(Some(3))
+        HubsOptions {
+            top: Some(3),
+            movable: true,
+            allow: vec!["dep".to_owned()],
+        },
+        |a| a
+            .with_top(Some(3))
+            .with_movable(true)
+            .with_allow(vec!["dep".to_owned()])
     );
     assert_options_reach_the_analyzer!(
         impact_options_reach_the_analyzer: ImpactAnalyzer,
