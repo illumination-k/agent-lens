@@ -178,6 +178,12 @@ impl<'a> GoTypeIndex<'a> {
         self.declarer_of(owner, field, &Budget::new())
     }
 
+    /// The method the selector `method` names on a value of `owner`, its
+    /// own or a promoted one.
+    pub(crate) fn method_named(&self, owner: &str, method: &str) -> Option<String> {
+        self.method_on(owner, method, &Budget::new())
+    }
+
     fn declarer_of(&self, owner: &str, field: &str, budget: &Budget) -> Option<&'a str> {
         budget.step()?;
         let decl = *self.types.0.get(owner)?;

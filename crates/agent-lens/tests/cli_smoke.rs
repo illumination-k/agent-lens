@@ -1249,6 +1249,7 @@ fn go_callgraph_reaches_every_call_graph_analyzer() {
     write_file(dir.path(), "bad.tsv", "nonsense\n");
     for (tool, extra) in [
         ("cycles", &[] as &[&str]),
+        ("cycles", &["--granularity", "source-file"]),
         ("footprint", &[]),
         ("forwarding", &[]),
         ("graph", &[]),

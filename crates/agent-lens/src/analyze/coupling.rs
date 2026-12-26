@@ -70,7 +70,9 @@ use lens_domain::{
 use serde::Serialize;
 
 use super::format::render_overflow;
-use super::module_graph::{ModuleFile, build_graph, build_ts_graph_from_entry_globs, module_paths};
+use super::module_graph::{
+    ModuleFile, build_graph, build_source_file_graph, build_ts_graph_from_entry_globs, module_paths,
+};
 use super::module_label::ModuleLabeler;
 use super::options::analyzer_options;
 use super::{AnalyzePathFilter, CouplingAnalyzerError, OutputFormat, format_optional_f64};
@@ -86,7 +88,23 @@ analyzer_options! {
         /// invocation. Patterns are evaluated relative to `path`.
         #[arg(long = "entry-glob", value_name = "GLOB")]
         pub entry_glob: Vec<String>,
+        /// What a row is: one module (`module`), or one source file with
+        /// the declarations it uses of the others (`source-file`), which
+        /// looks inside a Go package. Go and Rust only.
+        #[arg(long, value_enum, default_value_t = CouplingGranularity::Module)]
+        pub granularity: CouplingGranularity,
     }
+}
+
+/// What a node of the coupling graph is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CouplingGranularity {
+    /// The language's own module: a Go package, a Rust `mod`, a file
+    /// elsewhere.
+    #[default]
+    Module,
+    SourceFile,
 }
 
 /// Modules listed in markdown when `--top` is not given. JSON always
@@ -109,6 +127,7 @@ const TOP_DISTANCE_LIMIT: usize = 10;
 pub struct CouplingAnalyzer {
     path_filter: AnalyzePathFilter,
     entry_globs: Vec<String>,
+    granularity: CouplingGranularity,
     top: Option<usize>,
 }
 
@@ -129,7 +148,14 @@ impl CouplingAnalyzer {
     /// `[profile.<name>.coupling]` table are the same type, so this is
     /// the only seam between parsed options and the analyzer.
     pub fn with_options(self, opts: CouplingOptions) -> Self {
-        self.with_entry_globs(opts.entry_glob).with_top(opts.top)
+        self.with_entry_globs(opts.entry_glob)
+            .with_granularity(opts.granularity)
+            .with_top(opts.top)
+    }
+
+    pub fn with_granularity(mut self, granularity: CouplingGranularity) -> Self {
+        self.granularity = granularity;
+        self
     }
 
     /// Treat the analyzer's `path` argument as a project root and merge
@@ -167,10 +193,17 @@ impl CouplingAnalyzer {
         format: OutputFormat,
     ) -> Result<String, CouplingAnalyzerError> {
         let path = path.as_ref();
-        let mut graph = if self.entry_globs.is_empty() {
-            build_graph(path, &self.path_filter)?
-        } else {
-            build_ts_graph_from_entry_globs(path, &self.entry_globs)?
+        let mut graph = match (self.granularity, self.entry_globs.is_empty()) {
+            (CouplingGranularity::Module, true) => build_graph(path, &self.path_filter)?,
+            (CouplingGranularity::Module, false) => {
+                build_ts_graph_from_entry_globs(path, &self.entry_globs)?
+            }
+            (CouplingGranularity::SourceFile, true) => {
+                build_source_file_graph(path, &self.path_filter)?
+            }
+            (CouplingGranularity::SourceFile, false) => {
+                return Err(CouplingAnalyzerError::EntryGlobSourceFile);
+            }
         };
         let filter = self.path_filter.compile(&graph.root)?;
         graph.modules.retain(|m| filter.includes_path(&m.file));
@@ -1758,5 +1791,61 @@ mod tests {
             _ => matches!(err, CouplingAnalyzerError::EntryGlobNoMatches { .. }),
         };
         assert!(expected, "got {err:?}");
+    }
+
+    fn source_file_report(
+        entry_globs: &[&str],
+    ) -> Result<serde_json::Value, CouplingAnalyzerError> {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "go.mod", "module example.com/m\n");
+        write_file(
+            dir.path(),
+            "pkg/s.go",
+            "package pkg\n\ntype S struct{ a, b int }\n\nconst Max = 1\n",
+        );
+        write_file(
+            dir.path(),
+            "pkg/m.go",
+            "package pkg\n\nfunc (s *S) M() int { return s.a + s.b + Max }\n\nfunc go1() {}\n",
+        );
+        write_file(
+            dir.path(),
+            "main.go",
+            "package main\n\nimport \"example.com/m/pkg\"\n\nfunc main() { var s pkg.S; s.M() }\n",
+        );
+        CouplingAnalyzer::new()
+            .with_granularity(CouplingGranularity::SourceFile)
+            .with_entry_globs(entry_globs.iter().map(|&g| g.to_owned()).collect())
+            .analyze(dir.path(), OutputFormat::Json)
+            .map(|json| serde_json::from_str(&json).unwrap())
+    }
+
+    #[test]
+    fn source_file_granularity_looks_inside_a_go_package() {
+        let report = source_file_report(&[]).unwrap();
+        let edges: Vec<(&str, &str, &str, &str)> = report["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let text = |key: &str| e[key].as_str().unwrap();
+                (text("from"), text("to"), text("symbol"), text("kind"))
+            })
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("main.go", "pkg/m.go", "S::M", "call"),
+                ("main.go", "pkg/s.go", "S", "type"),
+                ("pkg/m.go", "pkg/s.go", "Max", "use"),
+                ("pkg/m.go", "pkg/s.go", "S", "field"),
+            ]
+        );
+    }
+
+    #[test]
+    fn source_file_granularity_refuses_entry_globs() {
+        let err = source_file_report(&["*.go"]).unwrap_err();
+        assert!(matches!(err, CouplingAnalyzerError::EntryGlobSourceFile));
     }
 }

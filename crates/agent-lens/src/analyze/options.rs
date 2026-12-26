@@ -182,7 +182,8 @@ mod tests {
         WeightSource,
     };
     use crate::analyze::complexity::{ComplexityAnalyzer, ComplexityOptions};
-    use crate::analyze::coupling::{CouplingAnalyzer, CouplingOptions};
+    use crate::analyze::coupling::{CouplingAnalyzer, CouplingGranularity, CouplingOptions};
+    use crate::analyze::cycles::{CyclesAnalyzer, CyclesGranularity, CyclesOptions};
     use crate::analyze::delegation::{DelegationAnalyzer, DelegationOptions};
     use crate::analyze::footprint::{FootprintAnalyzer, FootprintOptions};
     use crate::analyze::history::change_entropy::{
@@ -466,10 +467,25 @@ mod tests {
     );
     assert_options_reach_the_analyzer!(
         coupling_options_reach_the_analyzer: CouplingAnalyzer,
-        CouplingOptions { top: Some(3), entry_glob: vec!["app/**/page.tsx".to_owned()] },
+        CouplingOptions {
+            top: Some(3),
+            entry_glob: vec!["app/**/page.tsx".to_owned()],
+            granularity: CouplingGranularity::SourceFile,
+        },
         |a| a
             .with_entry_globs(vec!["app/**/page.tsx".to_owned()])
+            .with_granularity(CouplingGranularity::SourceFile)
             .with_top(Some(3))
+    );
+    assert_options_reach_the_analyzer!(
+        cycles_options_reach_the_analyzer: CyclesAnalyzer,
+        CyclesOptions {
+            granularity: CyclesGranularity::SourceFile,
+            without: vec!["a.go".to_owned()],
+        },
+        |a| a
+            .with_granularity(CyclesGranularity::SourceFile)
+            .with_without(vec!["a.go".to_owned()])
     );
     assert_options_reach_the_analyzer!(
         wrapper_options_reach_the_analyzer: WrapperAnalyzer,

@@ -173,7 +173,7 @@ exclude-tests = true
 # `lens-quint/testdata` holds Quint fixtures, test inputs rather than
 # product code, and reading them needs the `quint` CLI.
 exclude = ["agent-lens/**", "agent-hooks/**", "lens-quint/testdata/**"]
-tools = ["similarity", "complexity", "forwarding", "cohesion"]
+tools = ["similarity", "complexity", "forwarding", "cohesion", "cycles"]
 
 [profile.lenses.similarity]
 top = 25
@@ -187,6 +187,12 @@ min-score = 10
 [profile.lenses.cohesion]
 top = 10
 min-score = 3
+
+# Files, not functions: the recursive tree walkers would fill a function
+# listing, and the question for an adapter is which of its files have
+# grown into each other.
+[profile.lenses.cycles]
+granularity = "source-file"
 
 # Delegation chains need the call graph across the adapters and the
 # domain crate they call into; per-lens wrappers are what this view asks.

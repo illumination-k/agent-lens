@@ -182,6 +182,9 @@ pub enum EdgeKind {
     Call,
     /// `let x: other::Foo = ...;` / generic / return type.
     Type,
+    /// A read or write of a field of a type declared elsewhere. Only the
+    /// file-level graph tells it from a mention of the type.
+    Field,
     /// `impl OtherTrait for MyType` where the trait or self type lives in
     /// a different module than the `impl` block.
     ImplFor,
@@ -194,6 +197,7 @@ impl EdgeKind {
             Self::Use => "use",
             Self::Call => "call",
             Self::Type => "type",
+            Self::Field => "field",
             Self::ImplFor => "impl_for",
         }
     }

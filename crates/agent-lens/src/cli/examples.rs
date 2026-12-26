@@ -142,6 +142,7 @@ Examples:
     agent-lens analyze coupling ./crates/core --format md
     agent-lens analyze coupling src/index.ts --exclude-tests --format md
     agent-lens analyze coupling ./src/mypkg --format md
+    agent-lens analyze coupling ./pkg/billing --granularity source-file --format md
     agent-lens analyze coupling . --entry-glob 'app/**/page.tsx' \\
       --entry-glob 'app/**/route.ts' --format md
 ";
@@ -151,6 +152,9 @@ Examples:
 
     agent-lens analyze cycles src/ --format md
     agent-lens analyze cycles src/ --exclude-tests --format md
+    agent-lens analyze cycles ./pkg/billing --granularity source-file --format md
+    agent-lens analyze cycles ./pkg/billing --granularity source-file \\
+      --without server.go --without 'invoice.go->Store' --format md
 ";
 
 pub const GRAPH: &str = "\
@@ -300,6 +304,7 @@ Examples:
 
     agent-lens analyze communities crates/agent-lens --format md
     agent-lens analyze communities crates/agent-lens --granularity module --format md
+    agent-lens analyze communities ./pkg/billing --granularity source-file --format md
     agent-lens analyze communities src/index.ts --min-community 3 --top 10
     agent-lens analyze communities crates/agent-lens --algorithm leiden --resolution 1.5
     agent-lens analyze communities crates/agent-lens --weights both --since 180.days.ago --format md

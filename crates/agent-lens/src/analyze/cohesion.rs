@@ -14,7 +14,6 @@
 mod by_type;
 #[cfg(test)]
 mod by_type_tests;
-mod type_state;
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;

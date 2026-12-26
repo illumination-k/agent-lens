@@ -25,9 +25,9 @@ use clap::{Arg, ArgAction, Args, Command};
 
 use crate::config::{
     CONFIG_FILE_NAME, ChangeEntropyOptions, CoChangeOptions, CohesionOptions, CommunitiesOptions,
-    ComplexityOptions, CouplingOptions, FootprintOptions, ForwardingOptions, GraphOptions,
-    HotspotOptions, HubsOptions, ImpactOptions, LayersOptions, NarrowableOptions, OwnershipOptions,
-    ReachOptions, RiskOptions, SearchOptions, SimilarityOptions, ToolName,
+    ComplexityOptions, CouplingOptions, CyclesOptions, FootprintOptions, ForwardingOptions,
+    GraphOptions, HotspotOptions, HubsOptions, ImpactOptions, LayersOptions, NarrowableOptions,
+    OwnershipOptions, ReachOptions, RiskOptions, SearchOptions, SimilarityOptions, ToolName,
 };
 
 /// Order the per-tool tables are rendered in. Kept in sync with the
@@ -145,9 +145,9 @@ impl From<&Field> for Row {
 /// comment, accepted values, default — *is* the schema. This `match` is
 /// exhaustive on purpose: a new [`ToolName`] variant will not compile
 /// until it names its options type here.
-fn tool_command(tool: ToolName) -> Option<Command> {
-    fn of<T: Args>(name: &'static str) -> Option<Command> {
-        Some(T::augment_args(Command::new(name)))
+fn tool_command(tool: ToolName) -> Command {
+    fn of<T: Args>(name: &'static str) -> Command {
+        T::augment_args(Command::new(name))
     }
     match tool {
         ToolName::Search => of::<SearchOptions>("search"),
@@ -171,8 +171,7 @@ fn tool_command(tool: ToolName) -> Option<Command> {
         ToolName::Graph => of::<GraphOptions>("graph"),
         ToolName::Coupling => of::<CouplingOptions>("coupling"),
         ToolName::Communities => of::<CommunitiesOptions>("communities"),
-        // Declaring a `[profile.<name>.cycles]` table is a parse error.
-        ToolName::Cycles => None,
+        ToolName::Cycles => of::<CyclesOptions>("cycles"),
     }
 }
 
@@ -208,8 +207,8 @@ const RUNTIME_DEFAULTS: &[(ToolName, &str, &str)] = &[
 ];
 
 /// Per-tool rows, sorted by key, derived from the options struct.
-fn tool_rows(tool: ToolName) -> Option<Vec<Row>> {
-    let command = tool_command(tool)?;
+fn tool_rows(tool: ToolName) -> Vec<Row> {
+    let command = tool_command(tool);
     let mut rows: Vec<Row> = command
         .get_arguments()
         .filter(|arg| !arg.is_hide_set())
@@ -227,7 +226,7 @@ fn tool_rows(tool: ToolName) -> Option<Vec<Row>> {
         })
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
-    Some(rows)
+    rows
 }
 
 /// The TOML value type of one option.
@@ -378,12 +377,7 @@ pub fn render() -> String {
     for tool in TOOL_ORDER {
         let name = tool.as_str();
         let _ = writeln!(out, "\n### `[profile.<name>.{name}]`");
-        match tool_rows(tool) {
-            Some(rows) => render_rows(&mut out, &rows),
-            None => {
-                let _ = writeln!(out, "\nNo options. Declaring this table is a parse error.");
-            }
-        }
+        render_rows(&mut out, &tool_rows(tool));
     }
 
     out.push_str("\n## Example\n\n```toml\n");
@@ -490,8 +484,8 @@ mod tests {
     use crate::analyze::{DEFAULT_SIMILARITY_MIN_LINES, DEFAULT_SIMILARITY_THRESHOLD};
     use crate::config::{
         ChangeEntropyOptions, CoChangeOptions, CohesionOptions, CommunitiesOptions,
-        ComplexityOptions, CouplingOptions, FootprintOptions, ForwardingOptions, GraphOptions,
-        HotspotOptions, HubsOptions, ImpactOptions, LayersOptions, NarrowableOptions,
+        ComplexityOptions, CouplingOptions, CyclesOptions, FootprintOptions, ForwardingOptions,
+        GraphOptions, HotspotOptions, HubsOptions, ImpactOptions, LayersOptions, NarrowableOptions,
         OwnershipOptions, Profile, ReachOptions, RiskOptions, SearchOptions, SimilarityOptions,
     };
 
@@ -500,8 +494,7 @@ mod tests {
     /// struct field missing from the schema, and a schema key whose field was
     /// removed.
     fn assert_tool_parity<'de, T: serde::Deserialize<'de>>(tool: ToolName) {
-        let rows =
-            tool_rows(tool).unwrap_or_else(|| panic!("{tool:?} should have an options table"));
+        let rows = tool_rows(tool);
         let schema: BTreeSet<&str> = rows.iter().map(|r| r.key.as_str()).collect();
         let fields: BTreeSet<&str> = reflect::field_names::<T>().into_iter().collect();
         assert_eq!(schema, fields, "schema/struct field drift for {tool:?}");
@@ -533,6 +526,7 @@ mod tests {
         assert_tool_parity::<ForwardingOptions>(ToolName::Forwarding);
         assert_tool_parity::<GraphOptions>(ToolName::Graph);
         assert_tool_parity::<CouplingOptions>(ToolName::Coupling);
+        assert_tool_parity::<CyclesOptions>(ToolName::Cycles);
     }
 
     #[test]
@@ -544,12 +538,7 @@ mod tests {
         let schema: BTreeSet<&str> = PROFILE_FIELDS
             .iter()
             .map(|f| f.key)
-            .chain(
-                TOOL_ORDER
-                    .into_iter()
-                    .filter(|&t| tool_command(t).is_some())
-                    .map(ToolName::as_str),
-            )
+            .chain(TOOL_ORDER.into_iter().map(ToolName::as_str))
             .collect();
         let fields: BTreeSet<&str> = reflect::field_names::<Profile>().into_iter().collect();
         assert_eq!(schema, fields, "profile schema/struct field drift");
@@ -599,21 +588,6 @@ mod tests {
         assert!(md.contains("`threshold`"), "got: {md}");
         assert!(md.contains("`since`"), "got: {md}");
         assert!(md.contains("`entry-glob`"), "got: {md}");
-
-        // Option-less analyzers say so rather than showing an empty table.
-        assert!(
-            md.contains("No options. Declaring this table is a parse error."),
-            "got: {md}",
-        );
-    }
-
-    #[test]
-    fn tool_table_marks_only_cycles_and_function_graph_as_optionless() {
-        for tool in TOOL_ORDER {
-            let has_table = tool_command(tool).is_some();
-            let expect_table = !matches!(tool, ToolName::Cycles);
-            assert_eq!(has_table, expect_table, "mismatch for {tool:?}");
-        }
     }
 
     #[test]
@@ -651,7 +625,7 @@ mod tests {
     #[test]
     fn runtime_defaults_name_keys_without_a_clap_default() {
         for &(tool, key, _) in RUNTIME_DEFAULTS {
-            let command = tool_command(tool).unwrap_or_else(|| panic!("{tool:?} has no options"));
+            let command = tool_command(tool);
             let arg = command
                 .get_arguments()
                 .find(|a| a.get_long() == Some(key))

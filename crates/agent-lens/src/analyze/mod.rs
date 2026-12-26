@@ -16,6 +16,7 @@ mod composite;
 pub mod coupling;
 mod crate_root;
 pub mod cycles;
+mod decl_graph;
 pub mod delegation;
 mod diff;
 mod export_lang;
@@ -54,6 +55,7 @@ mod source_files;
 mod span_references;
 pub mod test_only;
 pub mod test_redundancy;
+mod type_state;
 pub mod unreachable;
 pub mod untested;
 pub mod visibility;
@@ -66,8 +68,8 @@ use lens_domain::LanguageParser;
 pub use cohesion::CohesionAnalyzer;
 pub use communities::{CommunitiesAnalyzer, Granularity};
 pub use complexity::ComplexityAnalyzer;
-pub use coupling::CouplingAnalyzer;
-pub use cycles::CyclesAnalyzer;
+pub use coupling::{CouplingAnalyzer, CouplingGranularity};
+pub use cycles::{CyclesAnalyzer, CyclesGranularity};
 pub use delegation::DelegationAnalyzer;
 pub use footprint::{DEFAULT_FOOTPRINT_DEPTH, FootprintAnalyzer, FootprintError};
 pub use format::ConfidenceDeduper;
@@ -292,6 +294,12 @@ pub enum AnalyzerError {
     ComplexityRollupOnly { flag: &'static str },
     #[error("{flag} only applies to cohesion --by-type")]
     CohesionByTypeOnly { flag: &'static str },
+    #[error("--without only applies to cycles --granularity source-file")]
+    CyclesWithoutOnly,
+    #[error("--without {name:?} names no file and no declaration in the analyzed paths")]
+    CyclesWithoutNoMatch { name: String },
+    #[error("--granularity source-file reads Go and Rust only, and {root} holds neither")]
+    SourceFileLanguage { root: String },
     #[error("cannot read base revision `{rev}`: {message}")]
     RollupBase { rev: String, message: String },
     #[error("{flag} does not apply to similarity --target {target}")]
@@ -351,6 +359,11 @@ pub enum CrateAnalyzerError {
     Serialize(#[from] serde_json::Error),
     #[error(transparent)]
     PathFilter(#[from] PathFilterError),
+    /// The declaration graph behind `--granularity source-file`.
+    #[error(transparent)]
+    Declarations(#[from] Box<AnalyzerError>),
+    #[error("--entry-glob selects module trees and does not apply to --granularity source-file")]
+    EntryGlobSourceFile,
     #[error("--entry-glob requires {path:?} to be a directory")]
     EntryGlobBaseNotDir { path: PathBuf },
     #[error("invalid --entry-glob pattern {pattern:?}: {source}")]

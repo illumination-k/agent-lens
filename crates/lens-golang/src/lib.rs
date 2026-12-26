@@ -24,6 +24,7 @@ mod coupling;
 mod dependence;
 mod go_parser;
 mod interfaces;
+mod mentions;
 mod method_names;
 mod module_path;
 mod node_text;

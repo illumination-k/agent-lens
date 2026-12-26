@@ -21,10 +21,11 @@ use syn::{
 };
 
 use crate::attrs::{has_cfg_test, is_test_function};
-use crate::call_index::{absolutize_use_segments, use_leaves};
 use crate::cohesion::{collect_pat_names, has_self_receiver};
 use crate::common::split_guard;
 use crate::macro_args::macro_argument_exprs;
+use crate::mentions::{Mentions, declaration};
+use crate::module_scope::{ModuleScope, first_type_argument, peel_pointers};
 use crate::parser::RustParseError;
 
 /// Standard-library methods that change the collection or cell they are
@@ -72,126 +73,12 @@ pub fn extract_type_state_with_module(
     Ok(facts)
 }
 
-/// The names one module scope can spell a type by.
-struct ModuleScope<'a> {
-    module: &'a str,
-    declared: HashSet<String>,
-    imported: HashMap<String, String>,
-    has_glob: bool,
-}
-
-impl<'a> ModuleScope<'a> {
-    fn new(items: &[Item], module: &'a str) -> Self {
-        let child_modules: HashSet<String> = items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Mod(item_mod) => Some(item_mod.ident.to_string()),
-                _ => None,
-            })
-            .collect();
-        let mut scope = Self {
-            module,
-            declared: HashSet::new(),
-            imported: HashMap::new(),
-            has_glob: false,
-        };
-        for item in items {
-            let declared = match item {
-                Item::Struct(item) => &item.ident,
-                Item::Mod(item) => &item.ident,
-                Item::Enum(item) => &item.ident,
-                Item::Fn(item) => &item.sig.ident,
-                Item::Use(item) => {
-                    scope.import(use_leaves(&child_modules, &item.tree));
-                    continue;
-                }
-                _ => continue,
-            };
-            scope.declared.insert(declared.to_string());
-        }
-        scope
-    }
-
-    fn import(&mut self, leaves: Vec<(String, Vec<String>)>) {
-        for (name, segments) in leaves {
-            if name == "*" {
-                self.has_glob = true;
-                continue;
-            }
-            let target = absolutize_use_segments(self.module, &segments)
-                .unwrap_or_else(|| segments.join("::"));
-            self.imported.insert(name, target);
-        }
-    }
-
-    /// The absolute spelling of `path`, or `None` for a name this scope
-    /// neither declares nor imports: a prelude type or a type parameter.
-    /// A glob import could bring any name in, so then the bare name is
-    /// placed in this module for the cross-file pass to look further.
-    fn qualify(&self, path: &Path, self_type: Option<&str>) -> Option<String> {
-        let mut segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-        let first = segments.first()?.clone();
-        if first == "Self" {
-            segments[0] = self_type?.to_owned();
-            return Some(segments.join("::"));
-        }
-        if let Some(absolute) = matches!(first.as_str(), "crate" | "self" | "super")
-            .then(|| absolutize_use_segments(self.module, &segments))
-            .flatten()
-        {
-            return Some(absolute);
-        }
-        if let Some(target) = self.imported.get(&first) {
-            segments[0].clone_from(target);
-            return Some(segments.join("::"));
-        }
-        if segments.len() > 1 && !self.declared.contains(&first) {
-            return Some(segments.join("::"));
-        }
-        (self.declared.contains(&first) || self.has_glob)
-            .then(|| qualify_module(self.module, &segments.join("::")))
-    }
-
-    /// The type a field expression on a value of `ty` reads from:
-    /// references and the owning pointers dereference on their own.
-    fn value_type(&self, ty: &Type, self_type: Option<&str>) -> Option<ValueTypeHint> {
-        match peel_pointers(ty) {
-            Type::Path(path) if path.qself.is_none() => self
-                .qualify(&path.path, self_type)
-                .map(ValueTypeHint::Named),
-            _ => None,
-        }
-    }
-}
-
-/// `ty` through references, parentheses, `Box`, `Rc` and `Arc`.
-fn peel_pointers(ty: &Type) -> &Type {
-    match ty {
-        Type::Reference(reference) => peel_pointers(&reference.elem),
-        Type::Paren(paren) => peel_pointers(&paren.elem),
-        Type::Path(path) => match path.path.segments.last() {
-            Some(last) if matches!(last.ident.to_string().as_str(), "Box" | "Rc" | "Arc") => {
-                first_type_argument(last).map_or(ty, peel_pointers)
-            }
-            _ => ty,
-        },
-        _ => ty,
-    }
-}
-
-fn first_type_argument(segment: &syn::PathSegment) -> Option<&Type> {
-    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
-        return None;
-    };
-    arguments.args.iter().find_map(|argument| match argument {
-        syn::GenericArgument::Type(ty) => Some(ty),
-        _ => None,
-    })
-}
-
 fn collect_scope(items: &[Item], module: &str, in_test: bool, facts: &mut TypeStateFacts) {
     let scope = ModuleScope::new(items, module);
     for item in items {
+        facts
+            .declarations
+            .extend(declaration(item, &scope, in_test));
         match item {
             Item::Struct(item) => facts.types.push(state_type(item, &scope, in_test)),
             // No fields to report, but declaring the name keeps it from
@@ -206,7 +93,7 @@ fn collect_scope(items: &[Item], module: &str, in_test: bool, facts: &mut TypeSt
             Item::Fn(item) => facts.functions.push(state_function(
                 &item.sig,
                 &item.block,
-                None,
+                &FunctionOwner::default(),
                 in_test || is_test_function(&item.attrs),
                 &scope,
             )),
@@ -233,12 +120,17 @@ fn collect_impl(
     let Some(ValueTypeHint::Named(owner)) = scope.value_type(&item.self_ty, None) else {
         return;
     };
+    let trait_path = item.trait_.as_ref().map(|(path, _)| path);
     for member in &item.items {
         if let ImplItem::Fn(method) = member {
             facts.functions.push(state_function(
                 &method.sig,
                 &method.block,
-                Some((&owner, has_self_receiver(method))),
+                &FunctionOwner {
+                    self_type: Some(&owner),
+                    has_receiver: has_self_receiver(method),
+                    trait_path,
+                },
                 in_test || is_test_function(&method.attrs),
                 scope,
             ));
@@ -247,7 +139,7 @@ fn collect_impl(
 }
 
 fn state_type(item: &ItemStruct, scope: &ModuleScope<'_>, in_test: bool) -> StateType {
-    let qualified_name = qualify_module(scope.module, &item.ident.to_string());
+    let qualified_name = qualify_module(scope.module(), &item.ident.to_string());
     let fields = match &item.fields {
         Fields::Named(fields) => fields.named.iter().collect(),
         Fields::Unnamed(fields) => fields.unnamed.iter().collect(),
@@ -326,19 +218,25 @@ impl<'ast> Visit<'ast> for HeldTypes<'_> {
     }
 }
 
-/// Facts of one function. `owner` is the enclosing `impl`'s type and
-/// whether the function takes a `self` receiver.
+/// The `impl` a function is written in, all empty for a free function.
+#[derive(Default)]
+struct FunctionOwner<'a> {
+    self_type: Option<&'a str>,
+    has_receiver: bool,
+    trait_path: Option<&'a Path>,
+}
+
 fn state_function(
     sig: &Signature,
     block: &Block,
-    owner: Option<(&str, bool)>,
+    owner: &FunctionOwner<'_>,
     is_test: bool,
     scope: &ModuleScope<'_>,
 ) -> StateFunction {
-    let self_type = owner.map(|(name, _)| name);
-    let receiver = owner
-        .filter(|(_, has_receiver)| *has_receiver)
-        .map(|(name, _)| ValueTypeHint::Named(name.to_owned()));
+    let self_type = owner.self_type;
+    let receiver = self_type
+        .filter(|_| owner.has_receiver)
+        .map(|name| ValueTypeHint::Named(name.to_owned()));
     let result = match &sig.output {
         ReturnType::Type(_, ty) => scope.value_type(ty, self_type),
         ReturnType::Default => None,
@@ -368,11 +266,25 @@ fn state_function(
     }
     Binder(&mut visitor).visit_block(block);
     visitor.visit_block(block);
+    let is_local = |name: &str| visitor.locals.contains_key(name);
+    let mut mentions = Mentions::new(scope, self_type, &is_local);
+    if let Some(path) = owner.trait_path {
+        mentions.visit_path(path);
+    }
+    mentions.visit_signature(sig);
+    mentions.visit_block(block);
+    let mut mentions = mentions.finish();
+    // An `impl` belongs to its type whether or not the method says so.
+    if let Some(owner) = self_type
+        && let Err(at) = mentions.binary_search_by(|path| path.as_str().cmp(owner))
+    {
+        mentions.insert(at, owner.to_owned());
+    }
     let name = sig.ident.to_string();
     StateFunction {
         qualified_name: match self_type {
             Some(owner) => qualify_module(owner, &name),
-            None => qualify_module(scope.module, &name),
+            None => qualify_module(scope.module(), &name),
         },
         receiver,
         result,
@@ -382,6 +294,7 @@ fn state_function(
         accesses: visitor.accesses,
         receiver_calls: visitor.receiver_calls,
         untyped_selectors: visitor.untyped_selectors,
+        mentions,
     }
 }
 

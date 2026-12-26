@@ -8,25 +8,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
-use std::path::Path;
-use std::sync::{Mutex, PoisonError};
 
 use lens_domain::{CohesionUnit, CohesionUnitKind, FieldRole, MethodCohesion, compute_components};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::super::call_graph::module_path::module_path_for;
-use super::super::cargo_meta::CrateNameCache;
 use super::super::format::{render_backticked_list, render_overflow_in};
 use super::super::jsonl::JsonlSink;
 use super::super::runner::FilterConfig;
-use super::super::{
-    AnalyzeRoots, AnalyzerError, SourceFile, SourceLang, changed_line_ranges, overlaps_any,
-    read_source,
+use super::super::type_state::{
+    FunctionId, StateFile, StateLang, StateScan, TypeState, Usage, join, last_segment,
+    method_cohesion, scan_state_files,
 };
-use super::type_state::{
-    FunctionId, StateFile, StateLang, TypeState, Usage, join, last_segment, method_cohesion,
-};
+use super::super::{AnalyzeRoots, AnalyzerError};
 
 const DEFAULT_TOP: usize = 20;
 /// Narrower structs have little to split.
@@ -133,17 +127,11 @@ impl TypeReport {
         filter: &FilterConfig,
         roots: &AnalyzeRoots,
     ) -> Result<Self, AnalyzerError> {
-        let tests = filter.path_filter().compile(roots.base())?;
-        let crates = Mutex::new(CrateNameCache::new());
-        let scan = filter.collect_per_file(roots, |file| {
-            // Under `--only-tests` the test code is the subject, so it is
-            // not set apart.
-            let path_is_test = tests.is_test_path(&file.path);
-            scan_file(filter, roots.base(), file, path_is_test, &crates).map(Some)
-        })?;
-        let parsed = scan.reports.len();
-        let files: Vec<StateFile> = scan.reports.into_iter().flatten().collect();
-        let unsupported_file_count = parsed - files.len();
+        let StateScan {
+            files,
+            scanned_file_count,
+            unsupported_file_count,
+        } = scan_state_files(filter, roots)?;
         let joined = join(&files);
         let mut types: Vec<TypeView> = joined
             .iter()
@@ -160,71 +148,12 @@ impl TypeReport {
         });
         Ok(Self {
             root: roots.display(),
-            scanned_file_count: scan.scanned_file_count,
+            scanned_file_count,
             unsupported_file_count,
             type_count: types.len(),
             types,
         })
     }
-}
-
-/// Facts of one file, or `None` for a language without them.
-fn scan_file(
-    filter: &FilterConfig,
-    root: &Path,
-    file: &SourceFile,
-    path_is_test: bool,
-    crates: &Mutex<CrateNameCache>,
-) -> Result<Option<StateFile>, AnalyzerError> {
-    let (lang, source) = read_source(&file.path)?;
-    let state_lang = match lang {
-        SourceLang::Go => StateLang::Go,
-        SourceLang::Rust => StateLang::Rust,
-        SourceLang::Python | SourceLang::TypeScript(_) | SourceLang::Quint => return Ok(None),
-    };
-    let crate_info = (state_lang == StateLang::Rust).then(|| {
-        let mut cache = crates.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.lookup(&file.path)
-    });
-    let module = module_path_for(root, file, lang, crate_info.as_ref(), &source);
-    let (mut facts, go_facts) = match state_lang {
-        StateLang::Go => lens_golang::extract_type_state_with_module(&source, &module)
-            .map(|(facts, go)| (facts, Some(go)))
-            .map_err(|error| AnalyzerError::Parse(Box::new(error)))?,
-        StateLang::Rust => lens_rust::extract_type_state_with_module(&source, &module)
-            .map(|facts| (facts, None))
-            .map_err(|error| AnalyzerError::Parse(Box::new(error)))?,
-    };
-    let is_test = |own: bool| !filter.only_tests() && (own || path_is_test);
-    for ty in &mut facts.types {
-        ty.is_test = is_test(ty.is_test);
-    }
-    for function in &mut facts.functions {
-        function.is_test = is_test(function.is_test);
-    }
-    if filter.exclude_tests() {
-        facts.functions.retain(|function| !function.is_test);
-    }
-    let gate = filter.diff_scope();
-    let ranges = changed_line_ranges(&file.path, gate);
-    let changed = |start, end| !gate.is_enabled() || overlaps_any(start, end, &ranges);
-    Ok(Some(StateFile {
-        display_path: file.display_path.clone(),
-        module,
-        lang: state_lang,
-        types_changed: facts
-            .types
-            .iter()
-            .map(|ty| changed(ty.start_line, ty.end_line))
-            .collect(),
-        functions_changed: facts
-            .functions
-            .iter()
-            .map(|function| changed(function.start_line, function.end_line))
-            .collect(),
-        facts,
-        go_facts,
-    }))
 }
 
 /// Whether the diff gate touches the declaration, a method, or any

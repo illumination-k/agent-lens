@@ -6,6 +6,7 @@ use agent_lens::analyze::cohesion::CohesionOptions;
 use agent_lens::analyze::communities::CommunitiesOptions;
 use agent_lens::analyze::complexity::ComplexityOptions;
 use agent_lens::analyze::coupling::CouplingOptions;
+use agent_lens::analyze::cycles::CyclesOptions;
 use agent_lens::analyze::footprint::FootprintOptions;
 use agent_lens::analyze::forwarding::ForwardingOptions;
 use agent_lens::analyze::graph::GraphOptions;
@@ -102,7 +103,9 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// JSON is the default and carries every module; `--format md` caps
     /// the module table at `--top` (default 20) and the coupled-pair
     /// list at `--top` or 10, whichever is smaller. Dependency cycles
-    /// are never truncated.
+    /// are never truncated. `--granularity source-file` makes one source
+    /// file one row, joined by the declarations files use of each other,
+    /// which looks inside a Go package (Go and Rust).
     #[command(after_long_help = examples::COUPLING)]
     Coupling(AnalyzeCouplingArgs),
     /// Compare the module clusters the dependencies form against the
@@ -125,7 +128,9 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// `--granularity file` (default) makes one module-graph node one
     /// member, so a finding names a file; `--granularity module`
     /// collapses files into their containing module first, so a finding
-    /// names a directory. `--algorithm greedy` (default) runs greedy
+    /// names a directory; `--granularity source-file` clusters the files
+    /// themselves, inside one Go package too (Go and Rust).
+    /// `--algorithm greedy` (default) runs greedy
     /// modularity agglomeration; `--algorithm leiden` runs a
     /// deterministic Leiden (local moving, refinement, aggregation),
     /// faster on large graphs and never returning a disconnected
@@ -164,12 +169,23 @@ pub(in crate::cli) enum AnalyzeCommand {
     /// static call-site count, greedy feedback-arc heuristic) whose
     /// removal would break the cycle, with call lines as evidence —
     /// advisory only, since a cheap edge can still be load-bearing.
+    ///
+    /// `--granularity source-file` reports cycles between files instead,
+    /// inside one Go package too, where the module graph sees a single
+    /// node (Go and Rust). Each tangle is measured twice: over every
+    /// reference (calls, field uses, types, constants, functions passed
+    /// as values) and over calls alone. A large tangle with a small call
+    /// cycle is held together by shared state and comes apart by moving
+    /// fields; two large numbers are a real control-flow cycle.
+    /// `--without` measures again with a file, a declaration or the
+    /// references `A->B` gone.
+    ///
     /// The parser is chosen from each file extension (Rust,
     /// TypeScript/JavaScript, Python, or Go); other extensions are
     /// ignored silently. JSON is the default; `--format md` emits a
     /// compact summary tuned for LLM context.
     #[command(after_long_help = examples::CYCLES)]
-    Cycles(AnalyzeCallGraphArgs),
+    Cycles(AnalyzeCyclesArgs),
     /// Report functions that only pass the call along: single
     /// forwarding hops, and the chains they stack into.
     ///
@@ -739,6 +755,14 @@ pub(in crate::cli) struct AnalyzeCouplingArgs {
     pub(in crate::cli) common: AnalyzeRootArgs,
     #[command(flatten)]
     pub(in crate::cli) opts: CouplingOptions,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(in crate::cli) struct AnalyzeCyclesArgs {
+    #[command(flatten)]
+    pub(in crate::cli) common: AnalyzeCallGraphArgs,
+    #[command(flatten)]
+    pub(in crate::cli) opts: CyclesOptions,
 }
 
 #[derive(Debug, Clone, Args)]

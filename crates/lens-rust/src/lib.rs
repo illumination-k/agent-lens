@@ -18,7 +18,9 @@ mod coupling;
 mod dependence;
 mod macro_args;
 mod macro_items;
+mod mentions;
 mod method_names;
+mod module_scope;
 mod parser;
 #[cfg(test)]
 mod proptests;

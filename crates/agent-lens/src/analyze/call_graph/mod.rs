@@ -202,6 +202,17 @@ pub(crate) struct CallGraphBuilder {
     path_filter: AnalyzePathFilter,
 }
 
+/// The plain graph over the files a filter leaves.
+impl From<&AnalyzePathFilter> for CallGraphBuilder {
+    fn from(filter: &AnalyzePathFilter) -> Self {
+        let (only_tests, exclude_tests, exclude) = filter.parts();
+        Self::new()
+            .with_only_tests(only_tests)
+            .with_exclude_tests(exclude_tests)
+            .with_exclude_patterns(exclude.to_vec())
+    }
+}
+
 impl CallGraphBuilder {
     pub(crate) fn new() -> Self {
         Self {
@@ -274,6 +285,11 @@ impl CallGraphBuilder {
     pub(crate) fn with_exclude_patterns(mut self, exclude: Vec<String>) -> Self {
         self.path_filter = self.path_filter.with_exclude_patterns(exclude);
         self
+    }
+
+    /// The filter as configured.
+    pub(crate) fn path_filter(&self) -> &AnalyzePathFilter {
+        &self.path_filter
     }
 
     /// File-collection variant of the path filter: with `--only-tests`
