@@ -13,7 +13,7 @@
 //! Go toolchain prints can be read in instead ([`go_callgraph`]).
 
 pub(crate) mod go_callgraph;
-mod go_types;
+pub(crate) mod go_types;
 #[cfg(test)]
 mod metamorphic_tests;
 pub(crate) mod model;

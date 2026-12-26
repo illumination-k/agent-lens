@@ -974,7 +974,10 @@ fn use_aliases_for(current_module: &str, leaves: &[(String, Vec<String>)]) -> Ve
 
 /// `(bound name, path segments)` for every leaf of a `use` tree, with a
 /// leading child-module segment spelled out as `self::<child>`.
-fn use_leaves(child_modules: &HashSet<String>, tree: &UseTree) -> Vec<(String, Vec<String>)> {
+pub(crate) fn use_leaves(
+    child_modules: &HashSet<String>,
+    tree: &UseTree,
+) -> Vec<(String, Vec<String>)> {
     let mut leaves = Vec::new();
     walk_use_tree(tree, &mut Vec::new(), &mut leaves);
     for (_, segments) in &mut leaves {
@@ -1048,7 +1051,7 @@ fn record_use_leaf(
     leaves.push((alias, target_segments));
 }
 
-fn absolutize_use_segments(current_module: &str, segments: &[String]) -> Option<String> {
+pub(crate) fn absolutize_use_segments(current_module: &str, segments: &[String]) -> Option<String> {
     let first = segments.first()?;
     match first.as_str() {
         "crate" => {

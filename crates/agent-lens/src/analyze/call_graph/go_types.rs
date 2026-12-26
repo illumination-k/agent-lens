@@ -115,7 +115,7 @@ impl<V> SuffixMap<V> {
     }
 }
 
-struct GoTypeIndex<'a> {
+pub(crate) struct GoTypeIndex<'a> {
     types: SuffixMap<&'a GoTypeDecl>,
     results: SuffixMap<&'a [Option<ValueTypeHint>]>,
     vars: SuffixMap<&'a ValueTypeHint>,
@@ -127,28 +127,72 @@ struct GoTypeIndex<'a> {
 
 impl<'a> GoTypeIndex<'a> {
     fn new(files: &'a [FileGraphInput]) -> Self {
-        let mut index = Self {
+        let mut index = Self::empty();
+        for file in files {
+            if file.language != GraphLanguage::Go {
+                continue;
+            }
+            let functions = file
+                .functions
+                .iter()
+                .filter_map(|f| f.qualified_name.known_value().map(String::as_str));
+            index.add_file(&file.module, functions, file.go_type_facts.as_deref());
+        }
+        index
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self {
             types: SuffixMap(HashMap::new()),
             results: SuffixMap(HashMap::new()),
             vars: SuffixMap(HashMap::new()),
             functions: HashSet::new(),
             packages: HashSet::new(),
-        };
-        for file in files {
-            if file.language != GraphLanguage::Go {
-                continue;
-            }
-            index.packages.insert(file.module.as_str());
-            index.functions.extend(
-                file.functions
-                    .iter()
-                    .filter_map(|f| f.qualified_name.known_value().map(String::as_str)),
-            );
-            if let Some(facts) = file.go_type_facts.as_deref() {
-                index.add(facts);
-            }
         }
-        index
+    }
+
+    /// Add one Go file: its module path, the qualified names of its
+    /// functions and methods, and its package-level declarations.
+    pub(crate) fn add_file(
+        &mut self,
+        module: &'a str,
+        functions: impl Iterator<Item = &'a str>,
+        facts: Option<&'a GoTypeFacts>,
+    ) {
+        self.packages.insert(module);
+        self.functions.extend(functions);
+        if let Some(facts) = facts {
+            self.add(facts);
+        }
+    }
+
+    /// The workspace type (its qualified name) a value of `hint` has.
+    pub(crate) fn type_of(&self, hint: &ValueTypeHint) -> Option<&'a str> {
+        self.resolve(hint, &Budget::new())
+    }
+
+    /// The type declaring the field `field` selects on a value of
+    /// `owner`: `owner` itself, or the one embedded type that promotes
+    /// it. `None` when the selector names no field.
+    pub(crate) fn field_declarer(&self, owner: &str, field: &str) -> Option<&'a str> {
+        self.declarer_of(owner, field, &Budget::new())
+    }
+
+    fn declarer_of(&self, owner: &str, field: &str, budget: &Budget) -> Option<&'a str> {
+        budget.step()?;
+        let decl = *self.types.0.get(owner)?;
+        if decl.fields.iter().any(|(name, _)| name == field) {
+            return Some(decl.qualified_name.as_str());
+        }
+        let mut promoted = decl
+            .embedded
+            .iter()
+            .filter_map(|embedded| self.resolve(embedded, budget))
+            .filter_map(|embedded| self.declarer_of(embedded, field, budget));
+        match (promoted.next(), promoted.next()) {
+            (Some(ty), None) => Some(ty),
+            _ => None,
+        }
     }
 
     fn add(&mut self, facts: &'a GoTypeFacts) {
@@ -189,7 +233,7 @@ impl<'a> GoTypeIndex<'a> {
     /// workspace does not hold. Only those two shapes: a call's result
     /// can be a workspace type even from an external package (a generic
     /// `slices.Max(xs)`).
-    fn names_external_package(&self, hint: &ValueTypeHint) -> bool {
+    pub(crate) fn names_external_package(&self, hint: &ValueTypeHint) -> bool {
         let path = match hint {
             ValueTypeHint::Named(path) | ValueTypeHint::PackageVar(path) => path,
             _ => return false,

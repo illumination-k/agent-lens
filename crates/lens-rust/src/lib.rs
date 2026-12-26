@@ -25,6 +25,7 @@ mod proptests;
 mod statements;
 mod traits;
 mod type_defs;
+mod type_state;
 mod wrapper;
 
 pub use call_index::{
@@ -46,4 +47,5 @@ pub use parser::{
 pub use statements::extract_statement_seqs;
 pub use traits::extract_trait_shapes_with_module;
 pub use type_defs::extract_type_defs;
+pub use type_state::extract_type_state_with_module;
 pub use wrapper::find_wrappers;

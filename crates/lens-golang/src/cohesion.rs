@@ -331,7 +331,7 @@ fn method_row(site: &FnSite<'_, '_>, source: &[u8]) -> Option<MethodRow> {
     })
 }
 
-fn receiver_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+pub(crate) fn receiver_name(node: Node<'_>, source: &[u8]) -> Option<String> {
     let receiver = node.child_by_field_name("receiver")?;
     let mut cursor = receiver.walk();
     for child in receiver.named_children(&mut cursor) {

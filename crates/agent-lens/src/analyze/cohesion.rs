@@ -7,6 +7,14 @@
 //! the markdown mode emits a compact summary tuned for LLM context windows
 //! rather than for humans, in line with the project's "agent-friendly lint"
 //! ethos.
+//!
+//! `--by-type` swaps the per-unit report for one row per struct, joined
+//! across files ([`by_type`]).
+
+mod by_type;
+#[cfg(test)]
+mod by_type_tests;
+mod type_state;
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -34,6 +42,20 @@ analyzer_options! {
         /// pass `--min-score 1` to include them.
         #[arg(long)]
         pub min_score: Option<usize>,
+        /// Report one row per struct instead of per unit, with its
+        /// methods and field uses joined across every file: width, the
+        /// functions using each field, fields confined to one file,
+        /// groups of fields never used together, type-wide LCOM4, and
+        /// fields through which two types hold each other. Reads Go and
+        /// Rust. `--min-score` then applies to the type-wide LCOM4 and
+        /// has no default floor.
+        #[arg(long)]
+        pub by_type: bool,
+        /// Minimum number of fields a type needs to be listed in the
+        /// `--by-type` markdown (default 5). JSON output always carries
+        /// every type.
+        #[arg(long)]
+        pub min_fields: Option<usize>,
     }
 }
 
@@ -45,6 +67,8 @@ pub struct CohesionAnalyzer {
     filter: FilterConfig,
     top: Option<usize>,
     min_score: Option<usize>,
+    by_type: bool,
+    min_fields: Option<usize>,
 }
 
 impl CohesionAnalyzer {
@@ -67,6 +91,19 @@ impl CohesionAnalyzer {
         self
     }
 
+    /// Report one row per struct, joined across files.
+    pub fn with_by_type(mut self, by_type: bool) -> Self {
+        self.by_type = by_type;
+        self
+    }
+
+    /// Only list types with at least this many fields in the by-type
+    /// markdown.
+    pub fn with_min_fields(mut self, min_fields: Option<usize>) -> Self {
+        self.min_fields = min_fields;
+        self
+    }
+
     delegate_filter_builders!(filter);
 
     /// Apply a whole [`CohesionOptions`] group. The CLI flags and the
@@ -77,6 +114,8 @@ impl CohesionAnalyzer {
         self.with_top(opts.top)
             .with_min_score(opts.min_score)
             .with_diff_scope(diff)
+            .with_by_type(opts.by_type)
+            .with_min_fields(opts.min_fields)
     }
 
     /// Walk `roots`, analyze them, and produce a report in `format`.
@@ -87,6 +126,20 @@ impl CohesionAnalyzer {
         format: OutputFormat,
     ) -> Result<String, AnalyzerError> {
         let roots = roots.into();
+        if self.by_type {
+            let report = by_type::TypeReport::build(&self.filter, &roots)?;
+            return render_report_jsonl(
+                &report,
+                format,
+                || report.render_markdown(self.top, self.min_score, self.min_fields),
+                Some(("cohesion", &by_type::records)),
+            );
+        }
+        if self.min_fields.is_some() {
+            return Err(AnalyzerError::CohesionByTypeOnly {
+                flag: "--min-fields",
+            });
+        }
         let scan = self
             .filter
             .collect_per_file(&roots, |sf| self.analyze_file(sf))?;

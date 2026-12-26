@@ -184,7 +184,7 @@ fn method_cohesion(
     )
 }
 
-fn has_self_receiver(method: &ImplItemFn) -> bool {
+pub(crate) fn has_self_receiver(method: &ImplItemFn) -> bool {
     matches!(method.sig.inputs.first(), Some(FnArg::Receiver(_)))
 }
 
@@ -372,7 +372,7 @@ fn collect_local_names(func: &ItemFn) -> HashSet<String> {
 /// `(a, b)`, `Foo { x, y }`, `Some(x)`, `&x`, etc.). Reference / mut
 /// modifiers are unwrapped; literals, ranges and wildcards introduce
 /// no bindings.
-fn collect_pat_names(pat: &Pat, out: &mut HashSet<String>) {
+pub(crate) fn collect_pat_names(pat: &Pat, out: &mut HashSet<String>) {
     match pat {
         Pat::Ident(p) => {
             out.insert(p.ident.to_string());
