@@ -150,11 +150,7 @@ impl HubsAnalyzer {
             if format == OutputFormat::Jsonl {
                 return Err(UnsupportedFormat.into());
             }
-            let report = movable::MovableReport::build(
-                self.builder.path_filter(),
-                &roots.into(),
-                &self.allow,
-            )?;
+            let report = movable::MovableReport::build(&self.builder, &roots.into(), &self.allow)?;
             let limit = self.top.unwrap_or(DEFAULT_TOP);
             return render_report(&report, format, || report.render_markdown(limit));
         }

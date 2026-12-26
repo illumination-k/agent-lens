@@ -13,9 +13,10 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use super::super::call_graph::CallGraphBuilder;
 use super::super::decl_graph::{DeclGraph, NodeKind};
 use super::super::format::{render_backticked_list, render_overflow};
-use super::super::{AnalyzePathFilter, AnalyzeRoots, AnalyzerError};
+use super::super::{AnalyzeRoots, AnalyzerError};
 
 /// Names listed per markdown cell.
 const LIST_CAP: usize = 4;
@@ -75,11 +76,11 @@ enum Verdict {
 
 impl MovableReport {
     pub(super) fn build(
-        filter: &AnalyzePathFilter,
+        calls: &CallGraphBuilder,
         roots: &AnalyzeRoots,
         allow: &[String],
     ) -> Result<Self, AnalyzerError> {
-        let graph = DeclGraph::build(filter, roots)?;
+        let graph = DeclGraph::build(calls, roots)?;
         let modules = Modules::new(&graph, allow);
         let mut stays = Stays::default();
         let mut movable = Vec::new();
