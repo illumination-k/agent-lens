@@ -2720,3 +2720,93 @@ fn analyze_similarity_paired_by_jsonl_tags_records_with_the_name_key() {
         assert!(record["file"].is_string() && record["line"].is_number());
     }
 }
+
+/// A snapshot reads both shapes of `cohesion` and `cycles`, whichever
+/// the profile asks for, and never a what-if.
+#[rstest]
+#[case::defaults("")]
+#[case::the_other_shapes(
+    "[profile.audit.cohesion]\nby-type = true\nmin-fields = 3\n\
+     [profile.audit.cycles]\ngranularity = \"source-file\"\nwithout = [\"a.go\"]\n"
+)]
+#[case::seams("[profile.audit.cohesion]\nseams = true\n")]
+#[case::one_cut("[profile.audit.cohesion]\nextract = [\"a.go\"]\n")]
+fn baseline_create_reads_types_and_file_cycles(#[case] options: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(
+        dir.path(),
+        "src/a.go",
+        "package a\n\ntype S struct{ x, y int }\n\nfunc (s *S) Do() { s.x = 1; s.help() }\n",
+    );
+    write_file(
+        dir.path(),
+        "src/b.go",
+        "package a\n\nfunc (s *S) help() { s.x++; s.Do() }\n",
+    );
+    std::fs::write(
+        dir.path().join("agent-lens.toml"),
+        format!("[profile.audit]\npath = \"src\"\ntools = [\"cohesion\", \"cycles\"]\n{options}"),
+    )
+    .unwrap();
+
+    let output = agent_lens(&["baseline", "create", "audit"], dir.path(), None);
+    let json = stdout_json(&output);
+    assert_eq!(
+        json["tools"][0]["metrics"],
+        serde_json::json!({
+            "field_functions_max": 2,
+            "file_count": 2,
+            "lcom4_max": 1,
+            "split_unit_count": 0,
+            "type_field_count_max": 2,
+            "type_method_count_max": 2,
+            "unit_count": 2,
+        })
+    );
+    assert_eq!(
+        json["tools"][1]["metrics"],
+        serde_json::json!({
+            "file_call_cycle_max": 2,
+            "file_cycle_count": 1,
+            "file_cycle_max": 2,
+            "function_cycle_count": 1,
+            "function_cycle_max": 2,
+        })
+    );
+}
+
+/// A reading that fails for any other reason fails the snapshot: a
+/// missing metric would read as "not measured here".
+#[test]
+fn baseline_create_fails_when_a_reading_does() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "src/lib.rs", "fn a() {}\n");
+    std::fs::write(
+        dir.path().join("agent-lens.toml"),
+        "[profile.audit]\npath = \"src\"\nexclude = [\"[\"]\ntools = [\"cohesion\"]\n",
+    )
+    .unwrap();
+
+    let output = agent_lens(&["baseline", "create", "audit"], dir.path(), None);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}
+
+/// The file graph reads Go and Rust: elsewhere its metrics are missing,
+/// which is no reason to fail the snapshot.
+#[test]
+fn baseline_create_omits_file_cycles_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(dir.path(), "src/a.py", "def f():\n    return f()\n");
+    std::fs::write(
+        dir.path().join("agent-lens.toml"),
+        "[profile.audit]\npath = \"src\"\ntools = [\"cycles\"]\n",
+    )
+    .unwrap();
+
+    let output = agent_lens(&["baseline", "create", "audit"], dir.path(), None);
+    let json = stdout_json(&output);
+    let metrics = json["tools"][0]["metrics"].as_object().unwrap();
+    let names: Vec<&String> = metrics.keys().collect();
+    assert_eq!(names, ["function_cycle_count", "function_cycle_max"]);
+}

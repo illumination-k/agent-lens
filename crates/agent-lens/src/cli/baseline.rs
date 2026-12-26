@@ -11,11 +11,15 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use agent_lens::analyze::OutputFormat;
+use agent_lens::analyze::cohesion::CohesionOptions;
+use agent_lens::analyze::cycles::{CyclesGranularity, CyclesOptions};
+use agent_lens::analyze::{AnalyzerError, OutputFormat};
 use agent_lens::baseline::compare::{self, REGRESSION_EXIT_CODE};
 use agent_lens::baseline::{
-    Baseline, NO_SUMMARY_REASON, SCHEMA_VERSION, SkippedTool, ToolBaseline, head_commit, summarizer,
+    Baseline, Metrics, NO_SUMMARY_REASON, SCHEMA_VERSION, SkippedTool, ToolBaseline, head_commit,
+    summarizer,
 };
+use agent_lens::config::{Profile, ToolName};
 use tracing::{info, warn};
 
 use super::args::{BaselineCommand, BaselineCompareArgs, BaselineCreateArgs};
@@ -59,11 +63,21 @@ fn snapshot(resolved: &ResolvedProfile) -> Result<Baseline, Box<dyn std::error::
             });
             continue;
         };
-        let report: serde_json::Value =
-            serde_json::from_str(&resolved.run_tool(tool, OutputFormat::Json)?)?;
+        let mut metrics = Metrics::new();
+        for profile in readings(tool, &resolved.profile) {
+            let resolved = ResolvedProfile {
+                profile,
+                ..resolved.clone()
+            };
+            match resolved.run_tool(tool, OutputFormat::Json) {
+                Ok(report) => metrics.extend(summarize(&serde_json::from_str(&report)?)),
+                Err(error) if reads_no_language_here(error.as_ref()) => {}
+                Err(error) => return Err(error),
+            }
+        }
         tools.push(ToolBaseline {
             tool: tool.as_str().to_owned(),
-            metrics: summarize(&report),
+            metrics,
         });
     }
 
@@ -76,6 +90,50 @@ fn snapshot(resolved: &ResolvedProfile) -> Result<Baseline, Box<dyn std::error::
         tools,
         skipped,
     })
+}
+
+/// The profile once per report a snapshot reads of `tool`. A snapshot
+/// covers both shapes `cohesion` and `cycles` have, whichever one the
+/// profile picks for its reader, and leaves what-if cuts out.
+fn readings(tool: ToolName, profile: &Profile) -> Vec<Profile> {
+    let by_type = |by_type| {
+        let own = profile.cohesion.clone().unwrap_or_default();
+        let cohesion = CohesionOptions {
+            by_type,
+            min_fields: None,
+            seams: false,
+            extract: Vec::new(),
+            ..own
+        };
+        Profile {
+            cohesion: Some(cohesion),
+            ..profile.clone()
+        }
+    };
+    let between = |granularity| Profile {
+        cycles: Some(CyclesOptions {
+            granularity,
+            without: Vec::new(),
+        }),
+        ..profile.clone()
+    };
+    match tool {
+        ToolName::Cohesion => vec![by_type(false), by_type(true)],
+        ToolName::Cycles => vec![
+            between(CyclesGranularity::Function),
+            between(CyclesGranularity::SourceFile),
+        ],
+        _ => vec![profile.clone()],
+    }
+}
+
+/// Whether a reading failed only because the corpus holds no language
+/// it covers: then its metrics are unmeasured, not the snapshot broken.
+fn reads_no_language_here(error: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(
+        error.downcast_ref(),
+        Some(AnalyzerError::SourceFileLanguage { .. })
+    )
 }
 
 fn create_baseline(args: BaselineCreateArgs) -> Result<(), Box<dyn std::error::Error>> {

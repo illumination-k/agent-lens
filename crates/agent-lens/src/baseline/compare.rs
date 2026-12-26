@@ -91,6 +91,14 @@ fn classified(metric: &str) -> Option<Direction> {
         | "max_nesting_max"
         | "lcom4_max"
         | "split_unit_count"
+        | "type_field_count_max"
+        | "type_method_count_max"
+        | "field_functions_max"
+        | "function_cycle_count"
+        | "function_cycle_max"
+        | "file_cycle_count"
+        | "file_cycle_max"
+        | "file_call_cycle_max"
         | "cycle_count"
         | "fan_in_max"
         | "fan_out_max"
@@ -573,10 +581,11 @@ mod tests {
 
     /// Every analyzer a snapshot covers, with a report carrying every
     /// field its summarizer reads.
-    const SUMMARIZED: [ToolName; 5] = [
+    const SUMMARIZED: [ToolName; 6] = [
         ToolName::Complexity,
         ToolName::Cohesion,
         ToolName::Coupling,
+        ToolName::Cycles,
         ToolName::Hotspot,
         ToolName::Similarity,
     ];
@@ -599,7 +608,15 @@ mod tests {
                 "maintainability_index_min": 41.5,
                 "score_max": 144,
                 "commits_max": 14,
+                "scc_count": 2,
+                "largest": 5,
+                "largest_by_calls": 2,
             },
+            "types": [{
+                "field_count": 7,
+                "method_count": 9,
+                "fields": [{ "role": "state", "functions": ["f"] }],
+            }],
             "files": [{ "units": [{ "lcom4": 3 }] }],
             "modules": [{ "fan_in": 7, "fan_out": 4, "ifc": 49, "transitive": 11 }],
             "clusters": [{ "size": 8 }, { "size": 2 }],
@@ -644,8 +661,11 @@ mod tests {
     #[test]
     fn every_summarized_metric_is_classified_on_purpose() {
         let report = full_report();
-        for tool in SUMMARIZED {
-            let metrics = summarizer(tool).unwrap()(&report);
+        let mut by_file = report.clone();
+        by_file["granularity"] = json!("source-file");
+        let readings = SUMMARIZED.map(|tool| (tool, &report));
+        for (tool, report) in readings.into_iter().chain([(ToolName::Cycles, &by_file)]) {
+            let metrics = summarizer(tool).unwrap()(report);
             assert!(!metrics.is_empty(), "{} produced nothing", tool.as_str());
             for name in metrics.keys() {
                 assert!(

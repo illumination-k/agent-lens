@@ -117,9 +117,9 @@ pub type Summarizer = fn(&Value) -> Metrics;
 /// one list of covered analyzers instead of a support check that can
 /// drift from the extraction.
 ///
-/// Covered today are the five analyzers whose reports are whole-project
-/// aggregates over a stable shape; the graph analyzers (hubs, impact,
-/// layers, …) rank individual symbols, and what a *snapshot* of one
+/// Covered today are the analyzers whose reports are whole-project
+/// aggregates over a stable shape; the other graph analyzers (hubs,
+/// impact, layers, …) rank individual symbols, and what a *snapshot* of one
 /// should be is not yet settled. An uncovered tool is recorded under
 /// [`Baseline::skipped`] rather than given invented metrics.
 pub fn summarizer(tool: ToolName) -> Option<Summarizer> {
@@ -127,12 +127,12 @@ pub fn summarizer(tool: ToolName) -> Option<Summarizer> {
         ToolName::Complexity => Some(complexity_metrics),
         ToolName::Cohesion => Some(cohesion_metrics),
         ToolName::Coupling => Some(coupling_metrics),
+        ToolName::Cycles => Some(cycles_metrics),
         ToolName::Hotspot => Some(hotspot_metrics),
         ToolName::Similarity => Some(similarity_metrics),
         ToolName::ChangeEntropy
         | ToolName::CoChange
         | ToolName::Communities
-        | ToolName::Cycles
         | ToolName::Graph
         | ToolName::HiddenCoupling
         | ToolName::Hubs
@@ -176,6 +176,11 @@ fn complexity_metrics(report: &Value) -> Metrics {
 /// LCOM4 counts one unit's disconnected method groups, so `lcom4 >= 2`
 /// is the "this type does more than one thing" population — tracked as a
 /// count next to the worst single unit.
+///
+/// The `--by-type` report gives the width of the widest types. Moving
+/// fields into a nested struct narrows a type without separating
+/// anything, but every function that reached for one of them now reads
+/// the field holding the struct: `field_functions_max` rises with that.
 fn cohesion_metrics(report: &Value) -> Metrics {
     let mut metrics = Metrics::new();
     put(&mut metrics, "file_count", scalar(report, &["file_count"]));
@@ -187,6 +192,54 @@ fn cohesion_metrics(report: &Value) -> Metrics {
         "split_unit_count",
         count(&lcom4, |value| value >= 2.0),
     );
+    for name in ["field_count", "method_count"] {
+        let population = collect(report, &["types", "*", name]);
+        put(&mut metrics, &format!("type_{name}_max"), max(&population));
+    }
+    let functions = field_functions(report);
+    put(&mut metrics, "field_functions_max", max(&functions));
+    metrics
+}
+
+/// How many functions use each field, locks left out: a lock every
+/// method takes is no shared state of its own.
+fn field_functions(report: &Value) -> Population {
+    let types = report["types"].as_array();
+    let fields = types
+        .into_iter()
+        .flatten()
+        .filter_map(|ty| ty["fields"].as_array())
+        .flatten()
+        .filter(|field| field["role"] == "state");
+    Population {
+        values: fields
+            .filter_map(|field| field["functions"].as_array())
+            .map(|functions| functions.len() as f64)
+            .collect(),
+        measured: types.is_some(),
+    }
+}
+
+/// Cycles between functions, or between source files when the report
+/// is at that granularity. Files are measured over every reference and
+/// over calls alone; only the second says control flow goes round.
+fn cycles_metrics(report: &Value) -> Metrics {
+    let names: &[(&str, &str)] = if report["granularity"] == "source-file" {
+        &[
+            ("file_cycle_count", "scc_count"),
+            ("file_cycle_max", "largest"),
+            ("file_call_cycle_max", "largest_by_calls"),
+        ]
+    } else {
+        &[
+            ("function_cycle_count", "scc_count"),
+            ("function_cycle_max", "largest"),
+        ]
+    };
+    let mut metrics = Metrics::new();
+    for (name, key) in names {
+        put(&mut metrics, name, scalar(report, &["summary", key]));
+    }
     metrics
 }
 
@@ -455,6 +508,45 @@ mod tests {
     }
 
     #[test]
+    fn cohesion_summary_reads_the_width_of_the_widest_types() {
+        let field =
+            |role: &str, functions: usize| json!({ "role": role, "functions": vec![0; functions] });
+        let report = json!({
+            "types": [
+                { "field_count": 9, "method_count": 2, "fields": [field("state", 3), field("lock", 7)] },
+                { "field_count": 1, "method_count": 5, "fields": [field("state", 4)] },
+            ],
+        });
+        let metrics = summarizer(ToolName::Cohesion).unwrap()(&report);
+        assert_eq!(metric(&metrics, "type_field_count_max"), Some(9.0));
+        assert_eq!(metric(&metrics, "type_method_count_max"), Some(5.0));
+        assert_eq!(metric(&metrics, "field_functions_max"), Some(4.0));
+        assert_eq!(metrics.len(), 3);
+        // No Go or Rust in the corpus: nothing was measured.
+        let metrics = summarizer(ToolName::Cohesion).unwrap()(&json!({ "types": [] }));
+        assert!(metrics.is_empty(), "got: {metrics:?}");
+    }
+
+    #[test]
+    fn cycles_summary_names_its_granularity() {
+        let functions = json!({ "summary": { "scc_count": 4, "largest": 10 } });
+        let metrics = summarizer(ToolName::Cycles).unwrap()(&functions);
+        assert_eq!(metric(&metrics, "function_cycle_count"), Some(4.0));
+        assert_eq!(metric(&metrics, "function_cycle_max"), Some(10.0));
+        assert_eq!(metrics.len(), 2);
+
+        let files = json!({
+            "granularity": "source-file",
+            "summary": { "scc_count": 2, "largest": 12, "call_scc_count": 1, "largest_by_calls": 8 },
+        });
+        let metrics = summarizer(ToolName::Cycles).unwrap()(&files);
+        assert_eq!(metric(&metrics, "file_cycle_count"), Some(2.0));
+        assert_eq!(metric(&metrics, "file_cycle_max"), Some(12.0));
+        assert_eq!(metric(&metrics, "file_call_cycle_max"), Some(8.0));
+        assert_eq!(metrics.len(), 3);
+    }
+
+    #[test]
     fn coupling_summary_takes_the_worst_module_on_each_axis() {
         let report = json!({
             "module_count": 3,
@@ -553,6 +645,7 @@ mod tests {
     #[case(ToolName::Complexity)]
     #[case(ToolName::Cohesion)]
     #[case(ToolName::Coupling)]
+    #[case(ToolName::Cycles)]
     #[case(ToolName::Hotspot)]
     #[case(ToolName::Similarity)]
     fn summarized_tools_never_panic_on_a_report_shape_they_did_not_expect(#[case] tool: ToolName) {
@@ -572,7 +665,6 @@ mod tests {
     #[rstest]
     #[case(ToolName::CoChange)]
     #[case(ToolName::Communities)]
-    #[case(ToolName::Cycles)]
     #[case(ToolName::Forwarding)]
     #[case(ToolName::Graph)]
     #[case(ToolName::Hubs)]
